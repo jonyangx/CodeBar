@@ -8,3 +8,6 @@
 # Web build chain (BRD-002)
 web/node_modules
 static/dist
+
+# Ease 工作流本地数据
+.ease/
