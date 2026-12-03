@@ -11,3 +11,4 @@ static/dist
 
 # Ease 工作流本地数据
 .ease/
+.eases/
