@@ -16,6 +16,8 @@ export function eventColor(view) {
   switch (view.kind) {
     case 'prompt':
       return { cls: 'c-prompt', marker: '●', label: 'PROMPT' };
+    case 'assistant':
+      return { cls: 'c-assistant', marker: '✎', label: 'AI' };
     case 'lifecycle':
       return { cls: 'c-lifecycle', marker: '●', label: 'LIFE' };
     case 'notification':
@@ -36,11 +38,12 @@ export function eventColor(view) {
   }
 }
 
-/** 状态徽标文本（FR-1.1） */
+/** 状态徽标文本（FR-1.1）。pending = PreToolUse 已发出、PostToolUse 未回填（FR-1.6 配对）。 */
 export function statusBadge(view) {
   if (view.decision?.verdict === 'deny') return 'DENY';
   if (view.isError) return 'ERROR';
   if (view.decision?.verdict === 'ask') return 'ASK';
+  if (view.pending) return 'RUN';
   if (view.decision?.verdict === 'allow') return 'ALLOW';
   return null;
 }

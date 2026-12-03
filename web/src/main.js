@@ -13,6 +13,8 @@ const state = {
   dimAfterSecs: 300,
   expireAfterSecs: 480,
   waitTimeoutSecs: 300,
+  // 与服务端 max_events_per_session 对齐（/api/sessions 下发，兜底 500）
+  maxEventsPerSession: 500,
   clockOffsetMs: 0,
   jumpSessionId: null,
   sidebarCollapsed: localStorage.getItem('codebar.sidebarCollapsed') === '1',
@@ -150,6 +152,17 @@ function sortedSessions() {
   return Array.from(state.sessions.values()).sort((a, b) => b.last_event_at - a.last_event_at);
 }
 
+// SSE 突发（叙事+Pre+Post 同帧到达）时合并侧栏重绘：每帧最多渲染一次
+let sidebarRenderQueued = false;
+function scheduleSidebarRender() {
+  if (sidebarRenderQueued) return;
+  sidebarRenderQueued = true;
+  requestAnimationFrame(() => {
+    sidebarRenderQueued = false;
+    renderSidebar();
+  });
+}
+
 /* ---- 数据流（移植） ---- */
 async function fetchInitialSnapshot() {
   try {
@@ -159,6 +172,7 @@ async function fetchInitialSnapshot() {
     state.dimAfterSecs = data.dim_after_secs ?? 300;
     state.expireAfterSecs = data.expire_after_secs ?? 480;
     state.waitTimeoutSecs = data.wait_timeout_secs ?? 300;
+    state.maxEventsPerSession = data.max_events_per_session ?? 500;
     if (data.server_time) state.clockOffsetMs = data.server_time - Date.now();
     $rulePill.textContent = `静默变灰 ${formatDuration(state.dimAfterSecs)} · 自动移除 ${formatDuration(state.expireAfterSecs)} · 等待超时 ${formatDuration(state.waitTimeoutSecs)}`;
 
@@ -206,7 +220,7 @@ function handleRealtimeMessage(msg) {
       const s = msg.session;
       state.sessions.set(s.session_id, s);
       if (!state.selectedId) state.selectedId = s.session_id;
-      renderSidebar();
+      scheduleSidebarRender();
       if (state.selectedId === s.session_id) renderActiveSession(false);
       updatePendingBanner();
       break;
@@ -215,12 +229,20 @@ function handleRealtimeMessage(msg) {
       const s = state.sessions.get(msg.session_id);
       if (!s) { fetchInitialSnapshot(); return; }
       s.events.push(msg.event);
+      // 与服务端 FIFO 对齐：客户端 events 数组同样封顶，防长时间会话内存无界增长
+      if (state.maxEventsPerSession > 0 && s.events.length > state.maxEventsPerSession) {
+        s.events.splice(0, s.events.length - state.maxEventsPerSession);
+        // 触头裁剪影响全量视图：当前会话做一次整帧重绘对齐 DOM
+        if (state.selectedId === msg.session_id) {
+          renderActiveSession(false);
+        }
+      }
       s.status = msg.session_status;
       s.last_event_at = msg.last_event_at;
       s.current_tool = msg.current_tool;
       s.is_dimmed = false;
 
-      renderSidebar();
+      scheduleSidebarRender();
       if (state.selectedId === msg.session_id) {
         renderSessionHeader(s);
         timeline.appendEvent(msg.event);
@@ -236,7 +258,7 @@ function handleRealtimeMessage(msg) {
       s.last_event_at = msg.last_event_at;
       const ev = s.events.find((e) => e.id === msg.event_id);
       if (ev) ev.interaction = msg.interaction;
-      renderSidebar();
+      scheduleSidebarRender();
       if (state.selectedId === msg.session_id) {
         renderSessionHeader(s);
         if (ev) timeline.replaceEvent(ev);

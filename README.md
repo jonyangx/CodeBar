@@ -9,6 +9,10 @@
 - **轻量单二进制部署**：纯 Rust + Axum 实现，前端静态页面内嵌在可执行文件中，零外部运行时依赖，适合直接部署到 Linux 服务器或本地开发机。
 - **兼容 Claude CLI / Pi Agent CLI Hook 协议**：协议参考 `cc-island` (`hook_handler.rs`) 与 Claude Code Hooks 规范，兼容 `SessionStart`、`UserPromptSubmit`、`PreToolUse`、`PostToolUse`、`PostToolUseFailure`、`PermissionRequest`、`Elicitation`、`Notification`、`SubagentStart/Stop`、`PreCompact/PostCompact`、`Stop`、`SessionEnd` 及自定义事件。
 - **分 Session 实时事件流（三层呈现）**：通过 SSE（Server-Sent Events）实时推送，按 Session 以结构化时间线展示事件（时间 · 色标 · tool · 摘要 · 状态徽标），连续同类事件自动折叠，支持组合过滤器（只看 deny/block、tool 名称、路径/命令关键词、时间范围）；点击任意一行打开事件卡——决策区置顶（allow/deny/ask + 原因）、按 tool 类型定制主体（Bash 命令高亮、Edit 行级 diff、Grep 命中列表、mcp 参数表）、超长 `tool_response` 默认折叠并可一键复制原始 JSON / 等价 jq 命令、Markdown 内容按排版渲染（可切换原文）。
+- **工具调用配对与模型叙事（可读性增强）**：
+  - 同一次工具调用的 `PreToolUse` 与 `PostToolUse` / `PostToolUseFailure` 凭 `tool_use_id`（Pi 为 `toolCallId`）**合并为单行**：执行中以 `RUN` 徽标脉冲显示，回填后切换为完成 / ERROR / 决策徽标，事件卡内合并展示 Post 的 `tool_response`（借鉴 ccglass 的 agent-loop 配对思路）；
+  - **模型叙事气泡**：`Stop` 事件的 `last_assistant_message` 渲染为「✎ 模型结论」气泡；Claude Code 会话还会依据 hook 通用字段 `transcript_path` 增量读取 transcript JSONL，把模型在工具调用之间的正文发言渲染为「✎ 模型发言」气泡（首次接入做有界回填，仅解析 assistant 文本块，子代理条目跳过，任何解析失败静默降级）；
+  - 服务端对 `tool_response` / `tool_input` 超过 32KB 的原始载荷自动截断为标记 + 预览，`detail` 截断至 4KB，防止单条 SSE 消息与页面渲染因巨型工具输出膨胀；客户端 `events` 数组与服务端 `max_events_per_session` 对齐封顶。
 - **长连接交互确认卡片**：
   - 当收到 `AskUserQuestion`（通过 `PermissionRequest` / `Elicitation` / `AskUserQuestion` 事件）、普通 `PermissionRequest` 权限请求或 `Notification(type="ask")` 等需要用户确认的事件时，HTTP 请求进入挂起等待状态（默认 **5 分钟 / 300 秒**，可通过参数配置为任意分钟级别）。
   - 浏览器页面以高亮交互卡片渲染选项（支持单选、多选、自定义输入、允许/拒绝及倒计时），用户确认后服务端立即唤醒并完成 HTTP 响应，CLI 无缝继续后续处理流程。
@@ -31,6 +35,7 @@ codebar/
 │   ├── config.rs      # 服务配置（监听地址、端口、等待超时、变灰/清理时间）
 │   ├── protocol.rs    # HookInput / HookOutput / AskUserQuestion / Permission 协议定义
 │   ├── state.rs       # Session 状态管理、阻塞等待队列、SSE 广播、定时清理器
+│   ├── transcript.rs  # Claude Code transcript JSONL 增量读取（模型叙事，容错降级）
 │   └── server.rs      # Axum HTTP 路由与 SSE 接口
 ├── web/                 # Web UI 源码（Vite + vanilla JS 模块，构建产物内嵌二进制）
 │   ├── index.html       # 页面骨架

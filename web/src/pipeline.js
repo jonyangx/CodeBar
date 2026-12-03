@@ -13,6 +13,7 @@ const LIFECYCLE_EVENTS = new Set([
 ]);
 const NOTIFICATION_EVENTS = new Set(['Notification', 'Elicitation']);
 const PERMISSION_EVENTS = new Set(['PermissionRequest']);
+const ASSISTANT_EVENTS = new Set(['AssistantNarrative']);
 const TOOL_EVENTS = new Set([
   'PreToolUse', 'PostToolUse', 'PostToolUseFailure', 'tool_call', 'tool_result', 'user_bash',
 ]);
@@ -93,11 +94,20 @@ export function parseToolKey(toolName) {
 function eventKind(hookEventName, toolKey) {
   const name = String(hookEventName || '');
   if (PROMPT_EVENTS.has(name)) return 'prompt';
+  if (ASSISTANT_EVENTS.has(name)) return 'assistant';
   if (LIFECYCLE_EVENTS.has(name)) return 'lifecycle';
   if (NOTIFICATION_EVENTS.has(name)) return 'notification';
   if (PERMISSION_EVENTS.has(name)) return 'permission';
   if (TOOL_EVENTS.has(name) || toolKey || name.toLowerCase().includes('tool')) return 'tool';
   return 'other';
+}
+
+/** 依序取第一个非空字符串字段（NFR-5：非字符串/缺失一律穿透为 null）。 */
+function strField(...values) {
+  for (const v of values) {
+    if (typeof v === 'string' && v.trim()) return v;
+  }
+  return null;
 }
 
 /**
@@ -126,6 +136,10 @@ export function extractEventView(ev) {
     errorText: errorText || (isError ? 'Tool 执行失败' : null),
     toolKey: key,
     mcp,
+    // 优先级 1: Pre/Post 配对键（服务端已提升；raw 为兼容回退）
+    toolUseId: strField(ev.tool_use_id, raw.tool_use_id, raw.toolCallId),
+    // 优先级 2/3: 模型叙事文本（Stop 结论 / transcript 合成事件）
+    assistantMessage: strField(ev.assistant_message, raw.last_assistant_message),
     transcriptPath: typeof raw.transcript_path === 'string' ? raw.transcript_path : null,
     raw,
   };

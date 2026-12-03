@@ -106,3 +106,113 @@ describe('applyFilters (FR-1.5 / AC-7)', () => {
     expect(applyFilters(events, {})).toHaveLength(5);
   });
 });
+
+// ============================================================================
+// FR-1.6 Pre/Post 配对（优先级 1）+ 配对后关键词检索
+// ============================================================================
+
+import { pairToolEvents } from './timeline-model.js';
+
+function toolView(i, hookEvent, toolUseId, overrides = {}) {
+  return row(i, {
+    hookEvent,
+    toolName: 'Bash',
+    toolUseId,
+    summary: `${hookEvent} bash`,
+    raw: {},
+    ...overrides,
+  });
+}
+
+describe('pairToolEvents (FR-1.6 优先级 1)', () => {
+  it('同 tool_use_id 的 Pre/Post 合并为单行，Post 内嵌不独立成行', () => {
+    const out = pairToolEvents([
+      toolView(1, 'PreToolUse', 'call-1'),
+      toolView(2, 'PostToolUse', 'call-1'),
+    ]);
+    expect(out).toHaveLength(1);
+    expect(out[0].id).toBe('e1');
+    expect(out[0].pending).toBe(false);
+    expect(out[0].post?.id).toBe('e2');
+  });
+
+  it('未回填的 PreToolUse 标记 pending（RUN 徽标依据）', () => {
+    const out = pairToolEvents([toolView(1, 'PreToolUse', 'call-1')]);
+    expect(out).toHaveLength(1);
+    expect(out[0].pending).toBe(true);
+    expect(out[0].post).toBeNull();
+  });
+
+  it('PostToolUseFailure 并入 Pre 并传播错误状态', () => {
+    const out = pairToolEvents([
+      toolView(1, 'PreToolUse', 'call-1'),
+      toolView(2, 'PostToolUseFailure', 'call-1', { isError: true, errorText: 'exit 1' }),
+    ]);
+    expect(out).toHaveLength(1);
+    expect(out[0].isError).toBe(true);
+    expect(out[0].errorText).toBe('exit 1');
+    expect(out[0].post?.hookEvent).toBe('PostToolUseFailure');
+  });
+
+  it('找不到匹配 Pre 的 Post 独立成行（NFR-5 兜底）', () => {
+    const out = pairToolEvents([toolView(1, 'PostToolUse', 'orphan')]);
+    expect(out).toHaveLength(1);
+    expect(out[0].post).toBeUndefined();
+    expect(out[0].pending).toBeUndefined();
+  });
+
+  it('Pi tool_call/tool_result 凭归一化 toolUseId 同样配对', () => {
+    const out = pairToolEvents([
+      toolView(1, 'tool_call', 'pi-call-9'),
+      toolView(2, 'tool_result', 'pi-call-9'),
+    ]);
+    expect(out).toHaveLength(1);
+    expect(out[0].hookEvent).toBe('tool_call');
+    expect(out[0].post?.hookEvent).toBe('tool_result');
+  });
+
+  it('连续两对调用产生两行；无 toolUseId 的事件原样穿透', () => {
+    const out = pairToolEvents([
+      toolView(1, 'PreToolUse', 'a'),
+      toolView(2, 'PostToolUse', 'a'),
+      toolView(3, 'PreToolUse', 'b'),
+      toolView(4, 'PostToolUse', 'b'),
+      row(5, { toolUseId: null }),
+    ]);
+    expect(out).toHaveLength(3);
+    expect(out[2].id).toBe('e5');
+  });
+
+  it('交互确认卡片行不参与配对（保持可操作）', () => {
+    const card = row(1, { interaction: { status: 'pending' }, toolUseId: 'call-1' });
+    const out = pairToolEvents([card, toolView(2, 'PostToolUse', 'call-1')]);
+    expect(out).toHaveLength(2);
+    expect(out[0].interaction).toBeTruthy();
+  });
+
+  it('Post 的决策传播到配对行（deny 徽标依据）', () => {
+    const out = pairToolEvents([
+      toolView(1, 'PreToolUse', 'c1'),
+      toolView(2, 'PostToolUse', 'c1', {
+        decision: { verdict: 'deny', reason: 'blocked' },
+      }),
+    ]);
+    expect(out[0].decision?.verdict).toBe('deny');
+  });
+});
+
+describe('applyFilters 配对行关键词检索（FR-1.6）', () => {
+  it('关键词可命中 Post 的 tool_response 内容', () => {
+    const pre = toolView(1, 'PreToolUse', 'k1', { summary: 'PreToolUse bash' });
+    const post = toolView(2, 'PostToolUse', 'k1', {
+      raw: { tool_response: { stdout: 'panicked at src/main.rs:42' } },
+    });
+    const paired = pairToolEvents([pre, post]);
+    expect(paired).toHaveLength(1);
+    const hit = applyFilters(paired, { keyword: 'panicked' });
+    expect(hit).toHaveLength(1);
+    expect(hit[0].id).toBe('e1');
+    const miss = applyFilters(paired, { keyword: '不存在的词' });
+    expect(miss).toHaveLength(0);
+  });
+});

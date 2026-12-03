@@ -168,6 +168,7 @@ html, body { height: 100%; background: var(--bg); color: var(--text); font-famil
 .c-ask { color: #fbbf24; }
 .c-lifecycle { color: #34d399; }
 .c-prompt { color: #60a5fa; }
+.c-assistant { color: #a78bfa; }
 .c-unknown { color: #64748b; }
 
 /* ===== BRD-002 FR-1 时间线行 ===== */
@@ -182,6 +183,18 @@ html, body { height: 100%; background: var(--bg); color: var(--text); font-famil
 .tl-row.c-ask { border-left-color: var(--amber); background: rgba(245, 158, 11, 0.07); }
 .tl-row.c-lifecycle { border-left-color: #34d399; }
 .tl-row.c-prompt { border-left-color: #60a5fa; }
+.tl-row.c-assistant { border-left-color: #a78bfa; }
+
+/* ===== FR-1.6 Pre/Post 配对 + FR-2/3 模型叙事（优先级 1/2/3） ===== */
+/* 未决工具行（PreToolUse 已发出、PostToolUse 未回填） */
+.tl-row.pending { opacity: 0.82; }
+.tl-badge.b-run { background: rgba(59, 130, 246, 0.12); color: #93c5fd; border: 1px solid rgba(59, 130, 246, 0.4); animation: runPulse 1.6s ease-in-out infinite; }
+@keyframes runPulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.5; } }
+/* 模型叙事气泡（左对齐、紫调，与用户 prompt 右对齐蓝调区分） */
+.bubble.assistant { border-left: 3px solid #8b5cf6; background: linear-gradient(135deg, rgba(139, 92, 246, 0.13), rgba(99, 102, 241, 0.07)); }
+.bubble.assistant .bubble-summary { max-height: 300px; overflow-y: auto; }
+.ev-tag.assistant { background: rgba(139, 92, 246, 0.16); color: #c4b5fd; border: 1px solid rgba(139, 92, 246, 0.35); }
+.msg-bubble.assistant-bubble { background: linear-gradient(135deg, rgba(139, 92, 246, 0.16), rgba(99, 102, 241, 0.09)); border: 1px solid rgba(139, 92, 246, 0.32); }
 
 .tl-time { font-family: var(--mono); font-size: 11px; color: var(--text-dim); flex-shrink: 0; }
 .tl-marker { font-size: 10px; flex-shrink: 0; }

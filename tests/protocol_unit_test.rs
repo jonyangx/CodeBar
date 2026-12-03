@@ -896,3 +896,183 @@ async fn test_app_state_delete_session_removes_session_and_cancels_waiter() {
     // Second delete returns false
     assert!(!state.delete_session("sess-delete").await);
 }
+
+// ============================================================================
+// N. Pre/Post 配对（tool_use_id）与模型叙事（优先级 1/2/3）单元测试
+// ============================================================================
+
+#[test]
+fn test_extract_tool_use_id_claude_and_pi_alias() {
+    // Claude Code: PreToolUse/PostToolUse 携带 tool_use_id（官方字段）
+    let claude = make_hook_input(json!({
+        "session_id": "s",
+        "hook_event_name": "PreToolUse",
+        "tool_name": "Bash",
+        "tool_use_id": "toolu_01ABC123"
+    }));
+    assert_eq!(claude.extract_tool_use_id().as_deref(), Some("toolu_01ABC123"));
+
+    // Pi Agent: toolCallId 别名归一化
+    let pi = make_hook_input(json!({
+        "session_id": "s",
+        "hook_event_name": "tool_call",
+        "toolName": "Bash",
+        "toolCallId": "pi-call-42"
+    }));
+    assert_eq!(pi.extract_tool_use_id().as_deref(), Some("pi-call-42"));
+
+    // PermissionRequest 等事件无 tool_use_id（官方确认不携带）
+    let none = make_hook_input(json!({
+        "session_id": "s",
+        "hook_event_name": "PermissionRequest",
+        "tool_name": "Bash"
+    }));
+    assert_eq!(none.extract_tool_use_id(), None);
+
+    // 空字符串视为缺失
+    let blank = make_hook_input(json!({
+        "session_id": "s",
+        "hook_event_name": "PostToolUse",
+        "tool_use_id": "  "
+    }));
+    assert_eq!(blank.extract_tool_use_id(), None);
+}
+
+#[test]
+fn test_extract_assistant_message_and_transcript_path() {
+    // Stop 的 last_assistant_message（官方建议用该字段取最终 assistant 文本）
+    let stop = make_hook_input(json!({
+        "session_id": "s",
+        "hook_event_name": "Stop",
+        "last_assistant_message": "测试全部通过，任务完成。"
+    }));
+    assert_eq!(
+        stop.extract_assistant_message().as_deref(),
+        Some("测试全部通过，任务完成。")
+    );
+
+    // camelCase 别名
+    let camel = make_hook_input(json!({
+        "session_id": "s",
+        "hook_event_name": "Stop",
+        "lastAssistantMessage": "done"
+    }));
+    assert_eq!(camel.extract_assistant_message().as_deref(), Some("done"));
+
+    // transcript_path 通用字段
+    let with_path = make_hook_input(json!({
+        "session_id": "s",
+        "hook_event_name": "PreToolUse",
+        "transcript_path": "/home/dev/.claude/projects/demo/s1.jsonl"
+    }));
+    assert_eq!(
+        with_path.extract_transcript_path().as_deref(),
+        Some("/home/dev/.claude/projects/demo/s1.jsonl")
+    );
+
+    // 不携带时为 None
+    let bare = make_hook_input(json!({"session_id": "s", "hook_event_name": "Stop"}));
+    assert_eq!(bare.extract_assistant_message(), None);
+    assert_eq!(bare.extract_transcript_path(), None);
+}
+
+#[test]
+fn test_assistant_narrative_summary_uses_message_text() {
+    let input = make_hook_input(json!({
+        "session_id": "s",
+        "hook_event_name": "AssistantNarrative",
+        "last_assistant_message": "我先看一下入口文件，再决定改动范围。"
+    }));
+    let summary = input.build_summary();
+    assert!(summary.contains("入口文件"), "summary should carry text, got: {summary}");
+
+    // 缺文本时的兜底
+    let bare = make_hook_input(json!({
+        "session_id": "s",
+        "hook_event_name": "AssistantNarrative"
+    }));
+    assert_eq!(bare.build_summary(), "模型发言");
+}
+
+#[tokio::test]
+async fn test_event_record_carries_tool_use_id_and_assistant_message() {
+    let state = AppState::new(ServerConfig::default());
+
+    let pre = state
+        .record_event(&make_hook_input(json!({
+            "session_id": "sess-pair",
+            "hook_event_name": "PreToolUse",
+            "tool_name": "Bash",
+            "tool_use_id": "toolu_pair_01",
+            "tool_input": { "command": "cargo test" }
+        })))
+        .await;
+    assert_eq!(pre.tool_use_id.as_deref(), Some("toolu_pair_01"));
+    assert_eq!(pre.assistant_message, None);
+
+    let post = state
+        .record_event(&make_hook_input(json!({
+            "session_id": "sess-pair",
+            "hook_event_name": "PostToolUse",
+            "tool_name": "Bash",
+            "tool_use_id": "toolu_pair_01",
+            "tool_response": { "stdout": "test result: ok" }
+        })))
+        .await;
+    assert_eq!(post.tool_use_id.as_deref(), Some("toolu_pair_01"));
+
+    let stop = state
+        .record_event(&make_hook_input(json!({
+            "session_id": "sess-pair",
+            "hook_event_name": "Stop",
+            "stop_reason": "end_turn",
+            "last_assistant_message": "全部完成，共修改 3 个文件。"
+        })))
+        .await;
+    assert_eq!(
+        stop.assistant_message.as_deref(),
+        Some("全部完成，共修改 3 个文件。")
+    );
+
+    // raw（透传原始载荷）同样保留 tool_use_id，兼容前端 fallback 读取
+    assert_eq!(stop.raw["last_assistant_message"], json!("全部完成，共修改 3 个文件。"));
+}
+
+#[tokio::test]
+async fn test_event_record_truncates_oversized_raw_and_detail() {
+    let state = AppState::new(ServerConfig::default());
+    // 40KB stdout，超过 32KB 预算
+    let big_output = "x".repeat(40 * 1024);
+    let ev = state
+        .record_event(&make_hook_input(json!({
+            "session_id": "sess-truncate",
+            "hook_event_name": "PostToolUse",
+            "tool_name": "Bash",
+            "tool_use_id": "toolu_trunc_01",
+            "tool_response": { "stdout": big_output }
+        })))
+        .await;
+
+    let resp = &ev.raw["tool_response"];
+    assert_eq!(resp["_truncated"], json!(true), "oversized tool_response should be marked truncated");
+    assert!(
+        resp["original_bytes"].as_u64().unwrap() > 32 * 1024,
+        "original_bytes should record the true size"
+    );
+    // preview 是截断后的字符串，整体载荷不再包含 40KB 原文
+    assert!(resp["preview"].as_str().unwrap().chars().count() <= 2049);
+    let serialized = serde_json::to_string(&ev.raw).unwrap();
+    assert!(serialized.len() < 16 * 1024, "raw should stay well under budget, got {} bytes", serialized.len());
+
+    // 小载荷原样保留
+    let ev2 = state
+        .record_event(&make_hook_input(json!({
+            "session_id": "sess-truncate",
+            "hook_event_name": "PostToolUse",
+            "tool_name": "Bash",
+            "tool_response": { "stdout": "ok" }
+        })))
+        .await;
+    assert_eq!(ev2.raw["tool_response"]["stdout"], json!("ok"));
+    assert!(ev2.raw["tool_response"].get("_truncated").is_none());
+}

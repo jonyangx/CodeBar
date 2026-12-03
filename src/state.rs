@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
-use tokio::sync::{broadcast, oneshot, watch, RwLock};
+use tokio::sync::{broadcast, oneshot, watch, Mutex, RwLock};
 use uuid::Uuid;
 
 use crate::config::ServerConfig;
@@ -16,6 +16,30 @@ pub fn now_millis() -> u64 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis() as u64
+}
+
+/// raw 载荷预算：tool_response / tool_input 超限截断为标记 + 预览，
+/// 防止单条 SSE 消息与兜底区 jsonTree DOM 因巨型工具输出而撑爆页面。
+const RAW_FIELD_BUDGET_BYTES: usize = 32 * 1024;
+/// detail 字段预算（字符）。
+const DETAIL_BUDGET_CHARS: usize = 4096;
+
+/// 就地截断 raw 中指定字段：超限时替换为 {_truncated, original_bytes, preview}。
+fn cap_raw_field(raw: &mut serde_json::Value, field: &str) {
+    let Some(obj) = raw.as_object_mut() else { return };
+    let Some(value) = obj.get_mut(field) else { return };
+    let serialized = serde_json::to_string(value).unwrap_or_default();
+    if serialized.len() > RAW_FIELD_BUDGET_BYTES {
+        let preview = crate::protocol::truncate_chars(&serialized, 2048);
+        obj.insert(
+            field.to_string(),
+            serde_json::json!({
+                "_truncated": true,
+                "original_bytes": serialized.len(),
+                "preview": preview,
+            }),
+        );
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -70,6 +94,12 @@ pub struct EventRecord {
     pub raw: serde_json::Value,
     pub timestamp: u64,
     pub interaction: Option<InteractionCard>,
+    /// 同一次工具调用的配对键（Claude `tool_use_id` / Pi `toolCallId`），优先级 1。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_use_id: Option<String>,
+    /// 模型叙事文本（Stop 的 `last_assistant_message` 或 transcript 合成叙事），优先级 2/3。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assistant_message: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -184,6 +214,9 @@ pub struct AppState {
     pub started_at: u64,
     pub inner: Arc<RwLock<InnerState>>,
     pub tx: broadcast::Sender<RealtimeMessage>,
+    /// transcript 增量读取器（优先级 3：PreToolUse 触发的模型叙事收集）。
+    /// collect_new 含文件 IO（async），跨 await 持有需 tokio Mutex。
+    pub transcript: Arc<Mutex<crate::transcript::TranscriptTailer>>,
     shutdown_tx: watch::Sender<bool>,
 }
 
@@ -199,12 +232,30 @@ impl AppState {
                 waiters: HashMap::new(),
             })),
             tx,
+            transcript: Arc::new(Mutex::new(crate::transcript::TranscriptTailer::new())),
             shutdown_tx,
         }
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<RealtimeMessage> {
         self.tx.subscribe()
+    }
+
+    /// 优先级 3：从 transcript 增量收集"模型叙事"，合成为 AssistantNarrative 事件输入。
+    /// 仅当输入携带 transcript_path（Claude Code 通用字段）时生效；
+    /// 任何失败静默返回空集，绝不影响 hook 主流程（Constitution II）。
+    pub async fn collect_narrative_inputs(&self, source: &HookInput) -> Vec<HookInput> {
+        let Some(path) = source.extract_transcript_path() else {
+            return Vec::new();
+        };
+        let narratives = {
+            let mut tailer = self.transcript.lock().await;
+            tailer.collect_new(&path).await
+        };
+        narratives
+            .into_iter()
+            .filter_map(|n| synthetic_narrative_input(source, &n.text))
+            .collect()
     }
 
     pub fn subscribe_shutdown(&self) -> watch::Receiver<bool> {
@@ -634,8 +685,22 @@ impl AppState {
     }
 }
 
-fn ensure_session_locked<'a>(
-    guard: &'a mut InnerState,
+/// 优先级 3：把一条 transcript 叙事合成为 AssistantNarrative 合成事件的 HookInput。
+/// 复用来源事件的 session 上下文；文本放入 last_assistant_message 以复用同一条
+/// 提取路径（EventRecord.assistant_message）。解析失败返回 None（静默跳过）。
+fn synthetic_narrative_input(source: &HookInput, text: &str) -> Option<HookInput> {
+    serde_json::from_value(serde_json::json!({
+        "session_id": source.session_id,
+        "hook_event_name": "AssistantNarrative",
+        "client": source.client,
+        "cwd": source.cwd,
+        "last_assistant_message": text,
+        "source": "transcript",
+    }))
+    .ok()
+}
+
+fn ensure_session_locked<'a>(    guard: &'a mut InnerState,
     input: &HookInput,
     now: u64,
 ) -> &'a mut SessionRecord {
@@ -747,8 +812,10 @@ fn build_event_record(
     interaction: Option<InteractionCard>,
 ) -> EventRecord {
     let summary = input.build_summary();
-    let detail = extract_event_detail(input);
-    let raw = serde_json::to_value(input).unwrap_or(serde_json::Value::Null);
+    let detail = extract_event_detail(input).map(|d| crate::protocol::truncate_chars(&d, DETAIL_BUDGET_CHARS));
+    let mut raw = serde_json::to_value(input).unwrap_or(serde_json::Value::Null);
+    cap_raw_field(&mut raw, "tool_response");
+    cap_raw_field(&mut raw, "tool_input");
 
     EventRecord {
         id: Uuid::new_v4().to_string(),
@@ -760,6 +827,8 @@ fn build_event_record(
         raw,
         timestamp,
         interaction,
+        tool_use_id: input.extract_tool_use_id(),
+        assistant_message: input.extract_assistant_message(),
     }
 }
 

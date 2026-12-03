@@ -24,11 +24,13 @@ import argparse
 import json
 import os
 import sys
+import tempfile
 import threading
 import time
 import urllib.error
 import urllib.request
 import uuid
+from datetime import datetime, timezone
 from typing import Any
 
 
@@ -123,6 +125,38 @@ def make_session_id(prefix: str = "claude-demo") -> str:
     return f"{prefix}-{uuid.uuid4().hex[:6]}"
 
 
+class TranscriptSim:
+    """模拟 Claude Code transcript JSONL（assistant 正文条目），供服务端增量 tail 演示。
+
+    每次 append_narration 返回文件路径；服务端在收到携带 transcript_path 的
+    PreToolUse 时增量读取新写入的叙事行（优先级 3）。
+    """
+
+    def __init__(self) -> None:
+        fd, self.path = tempfile.mkstemp(prefix="codebar-demo-transcript-", suffix=".jsonl")
+        os.close(fd)
+        self._seq = 0
+
+    def append_narration(self, text: str) -> str:
+        self._seq += 1
+        entry = {
+            "type": "assistant",
+            "uuid": f"demo-{self._seq}-{uuid.uuid4().hex[:8]}",
+            "isSidechain": False,
+            "timestamp": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z",
+            "message": {"role": "assistant", "content": [{"type": "text", "text": text}]},
+        }
+        with open(self.path, "a", encoding="utf-8") as f:
+            f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+        return self.path
+
+    def cleanup(self) -> None:
+        try:
+            os.unlink(self.path)
+        except OSError:
+            pass
+
+
 def check_server_or_exit(client: CodebarClient) -> dict[str, Any]:
     try:
         h = client.health()
@@ -139,9 +173,10 @@ def check_server_or_exit(client: CodebarClient) -> dict[str, Any]:
 
 
 def scenario_full(client: CodebarClient, session_id: str, delay: float) -> None:
-    """完整的 Claude CLI 端到端演示：气泡流 -> AskUserQuestion 阻塞确认 -> PermissionRequest 审批 -> 收尾"""
+    """完整的 Claude CLI 端到端演示：叙事气泡 -> 工具配对行 -> AskUserQuestion 阻塞确认 -> PermissionRequest 审批 -> Stop 结论"""
     cwd = "/home/dev/projects/payment-service"
     banner(f"完整端到端验收演示 | Session: {session_id}")
+    transcript = TranscriptSim()
 
     # 1. SessionStart
     client.post_hook(
@@ -150,7 +185,7 @@ def scenario_full(client: CodebarClient, session_id: str, delay: float) -> None:
             "hook_event_name": "SessionStart",
             "cwd": cwd,
             "permission_mode": "default",
-            "transcript_path": f"/home/dev/.claude/projects/payment-service/{session_id}.jsonl",
+            "transcript_path": transcript.path,
         }
     )
     time.sleep(delay)
@@ -166,13 +201,18 @@ def scenario_full(client: CodebarClient, session_id: str, delay: float) -> None:
     )
     time.sleep(delay)
 
-    # 3. PreToolUse + PostToolUse (Read)
+    # 3. 模型叙事（写入 transcript，服务端在下一条 PreToolUse 时增量消费）
+    narration_path = transcript.append_narration("我先读一下退款模块的现状，找出需要重构的函数和依赖关系。")
+
+    # 4. PreToolUse + PostToolUse (Read, tool_use_id 配对)
     client.post_hook(
         {
             "session_id": session_id,
             "hook_event_name": "PreToolUse",
             "cwd": cwd,
             "tool_name": "Read",
+            "tool_use_id": "toolu_demo_01",
+            "transcript_path": narration_path,
             "tool_input": {"file_path": f"{cwd}/src/refund.rs"},
         }
     )
@@ -183,6 +223,7 @@ def scenario_full(client: CodebarClient, session_id: str, delay: float) -> None:
             "hook_event_name": "PostToolUse",
             "cwd": cwd,
             "tool_name": "Read",
+            "tool_use_id": "toolu_demo_01",
             "tool_input": {"file_path": f"{cwd}/src/refund.rs"},
             "tool_response": {
                 "output": "pub async fn process_refund(order_id: &str) -> Result<RefundReceipt> { ... }",
@@ -280,8 +321,10 @@ def scenario_full(client: CodebarClient, session_id: str, delay: float) -> None:
                 "cwd": cwd,
                 "stop_reason": "user_cancelled",
                 "message_count": 2,
+                "last_assistant_message": "用户取消了方案选择，本轮到此结束。需要时可以重新发起重构请求。",
             }
         )
+        transcript.cleanup()
         return
 
     chosen_answers = (
@@ -300,6 +343,10 @@ def scenario_full(client: CodebarClient, session_id: str, delay: float) -> None:
             "hook_event_name": "PreToolUse",
             "cwd": cwd,
             "tool_name": "Edit",
+            "tool_use_id": "toolu_demo_02",
+            "transcript_path": transcript.append_narration(
+                "方案已确认：采用本地消息表 + 定时补偿。现在开始修改 refund.rs，抽出重试逻辑并补充事务边界注释。"
+            ),
             "tool_input": {
                 "file_path": f"{cwd}/src/refund.rs",
                 "description": f"应用用户选定方案: {chosen_answers}",
@@ -313,6 +360,7 @@ def scenario_full(client: CodebarClient, session_id: str, delay: float) -> None:
             "hook_event_name": "PostToolUse",
             "cwd": cwd,
             "tool_name": "Edit",
+            "tool_use_id": "toolu_demo_02",
             "tool_response": {"output": "Updated src/refund.rs (+68 -21 lines)", "is_error": False},
         }
     )
@@ -348,6 +396,10 @@ def scenario_full(client: CodebarClient, session_id: str, delay: float) -> None:
                 "hook_event_name": "PreToolUse",
                 "cwd": cwd,
                 "tool_name": "Bash",
+                "tool_use_id": "toolu_demo_03",
+                "transcript_path": transcript.append_narration(
+                    "代码修改完成，现在跑静态检查和 Release 测试验证改动没有回归。"
+                ),
                 "tool_input": {"command": perm_cmd},
             }
         )
@@ -358,8 +410,10 @@ def scenario_full(client: CodebarClient, session_id: str, delay: float) -> None:
                 "hook_event_name": "PostToolUse",
                 "cwd": cwd,
                 "tool_name": "Bash",
+                "tool_use_id": "toolu_demo_03",
                 "tool_response": {
-                    "output": "test result: ok. 28 passed; 0 failed; finished in 1.42s",
+                    # 50KB 超大输出：顺带验收服务端 32KB raw 载荷截断（卡片显示 preview 标记）
+                    "stdout": "compiling payment-service...\n" + "x" * (50 * 1024) + "\ntest result: ok. 28 passed; 0 failed; finished in 1.42s",
                     "is_error": False,
                 },
             }
@@ -373,9 +427,20 @@ def scenario_full(client: CodebarClient, session_id: str, delay: float) -> None:
         client.post_hook(
             {
                 "session_id": session_id,
+                "hook_event_name": "PreToolUse",
+                "cwd": cwd,
+                "tool_name": "Bash",
+                "tool_use_id": "toolu_demo_04",
+                "tool_input": {"command": perm_cmd},
+            }
+        )
+        client.post_hook(
+            {
+                "session_id": session_id,
                 "hook_event_name": "PostToolUseFailure",
                 "cwd": cwd,
                 "tool_name": "Bash",
+                "tool_use_id": "toolu_demo_04",
                 "tool_input": {"command": perm_cmd},
                 "error": f"命令未执行：{deny_msg}",
             }
@@ -410,8 +475,14 @@ def scenario_full(client: CodebarClient, session_id: str, delay: float) -> None:
             "cwd": cwd,
             "stop_reason": "end_turn",
             "message_count": 6,
+            "last_assistant_message": (
+                "重构完成：refund.rs 抽出了重试逻辑并补齐事务边界注释，"
+                "静态检查与 28 个 Release 测试全部通过。部署配置已按本地消息表方案更新，"
+                "补偿任务默认 5 分钟一轮，可在 config/refund_retry.toml 调整。"
+            ),
         }
     )
+    transcript.cleanup()
     ok(f"完整端到端演示结束！Session {session_id} 保留在页面上，静默 5 分钟后将变灰，8 分钟后自动移除。")
 
 
@@ -454,6 +525,7 @@ def scenario_multi(client: CodebarClient, delay: float) -> list[str]:
                 "session_id": s_web,
                 "hook_event_name": "PreToolUse",
                 "tool_name": "Grep",
+                "tool_use_id": "toolu_web_01",
                 "tool_input": {"pattern": "sticky-header", "path": "src/components/OrderTable.tsx"},
             },
         ),
@@ -463,6 +535,7 @@ def scenario_multi(client: CodebarClient, delay: float) -> list[str]:
                 "session_id": s_web,
                 "hook_event_name": "PostToolUse",
                 "tool_name": "Grep",
+                "tool_use_id": "toolu_web_01",
                 "tool_response": {"output": "src/components/OrderTable.tsx:42: className=\"sticky-header\""},
             },
         ),
@@ -472,6 +545,7 @@ def scenario_multi(client: CodebarClient, delay: float) -> list[str]:
                 "session_id": s_web,
                 "hook_event_name": "PreToolUse",
                 "tool_name": "Edit",
+                "tool_use_id": "toolu_web_02",
                 "tool_input": {"file_path": "/workspace/admin-dashboard/src/components/OrderTable.tsx"},
             },
         ),
@@ -481,6 +555,7 @@ def scenario_multi(client: CodebarClient, delay: float) -> list[str]:
                 "session_id": s_web,
                 "hook_event_name": "PostToolUse",
                 "tool_name": "Edit",
+                "tool_use_id": "toolu_web_02",
                 "tool_response": {"output": "Edited OrderTable.tsx successfully"},
             },
         ),
@@ -491,6 +566,7 @@ def scenario_multi(client: CodebarClient, delay: float) -> list[str]:
                 "hook_event_name": "Stop",
                 "stop_reason": "end_turn",
                 "message_count": 3,
+                "last_assistant_message": "已修复暗黑模式表头错位：sticky-header 的背景色变量缺失导致透明叠加，现已改用 theme.surface 色值。",
             },
         ),
     ]
@@ -520,6 +596,7 @@ def scenario_multi(client: CodebarClient, delay: float) -> list[str]:
                 "session_id": s_api,
                 "hook_event_name": "PreToolUse",
                 "tool_name": "Bash",
+                "tool_use_id": "toolu_api_01",
                 "tool_input": {"command": "cargo test rate_limit"},
             },
         ),
@@ -529,6 +606,7 @@ def scenario_multi(client: CodebarClient, delay: float) -> list[str]:
                 "session_id": s_api,
                 "hook_event_name": "PostToolUseFailure",
                 "tool_name": "Bash",
+                "tool_use_id": "toolu_api_01",
                 "tool_input": {"command": "cargo test rate_limit"},
                 "error": "assertion failed: expected 429 Too Many Requests, got 200 OK",
             },
@@ -539,6 +617,7 @@ def scenario_multi(client: CodebarClient, delay: float) -> list[str]:
                 "session_id": s_api,
                 "hook_event_name": "PreToolUse",
                 "tool_name": "Edit",
+                "tool_use_id": "toolu_api_02",
                 "tool_input": {"file_path": "/workspace/rust-gateway/src/middleware/rate_limit.rs"},
             },
         ),
@@ -548,6 +627,7 @@ def scenario_multi(client: CodebarClient, delay: float) -> list[str]:
                 "session_id": s_api,
                 "hook_event_name": "PostToolUse",
                 "tool_name": "Edit",
+                "tool_use_id": "toolu_api_02",
                 "tool_response": {"output": "Fixed token bucket refill window"},
             },
         ),
@@ -558,6 +638,7 @@ def scenario_multi(client: CodebarClient, delay: float) -> list[str]:
                 "hook_event_name": "Stop",
                 "stop_reason": "end_turn",
                 "message_count": 5,
+                "last_assistant_message": "限流中间件已修复：token bucket 补充窗口从 60s 调整为 1s 滑动窗口，压测 QPS 稳定在目标阈值内，429 行为符合预期。",
             },
         ),
     ]

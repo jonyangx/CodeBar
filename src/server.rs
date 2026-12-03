@@ -238,6 +238,14 @@ async fn process_hook(state: AppState, input: HookInput) -> Json<HookOutput> {
     );
 
     if !input.is_blocking() {
+        // 优先级 3：PreToolUse 到达时，先落盘 transcript 增量叙事
+        // （模型在发起本次工具调用前说的话），再记录工具事件，
+        // 使时间线呈现「模型说 → 模型做」的叙事顺序。
+        if input.hook_event_name == "PreToolUse" {
+            for narrative in state.collect_narrative_inputs(&input).await {
+                state.record_event(&narrative).await;
+            }
+        }
         state.record_event(&input).await;
         return Json(build_continue_output());
     }
@@ -310,6 +318,8 @@ struct SessionsResponse {
     dim_after_secs: u64,
     expire_after_secs: u64,
     wait_timeout_secs: u64,
+    /// 单 Session 事件上限（客户端据其对齐本地 events 数组，防内存无界增长）
+    max_events_per_session: usize,
     sessions: Vec<SessionView>,
 }
 
@@ -320,6 +330,7 @@ async fn list_sessions_handler(State(state): State<AppState>) -> Json<SessionsRe
         dim_after_secs: state.config.dim_after_secs,
         expire_after_secs: state.config.expire_after_secs,
         wait_timeout_secs: state.config.wait_timeout_secs,
+        max_events_per_session: state.config.max_events_per_session,
         sessions,
     })
 }

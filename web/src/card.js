@@ -14,11 +14,13 @@ const RESERVED_KEYS = new Set([
   'permission_decision', 'permissionDecision',
   'permission_decision_reason', 'permissionDecisionReason',
   'hookSpecificOutput', 'hook_specific_output',
-  'transcript_path', 'session_id', 'sessionId', 'hook_event_name', 'event', 'type',
+  'transcript_path', 'transcriptPath', 'session_id', 'sessionId', 'hook_event_name', 'event', 'type',
   'tool_name', 'toolName', 'cwd', 'prompt', 'text', 'message',
   'notification_type', 'isError', 'is_error', 'error', 'stop_reason', 'stopReason',
   'message_count', 'messageCount', 'client', 'agent', 'agent_kind',
   'permission_data', 'notification_data', 'questions',
+  // 优先级 1/2/3 提升字段：结构化渲染已消费，不再落入兜底区
+  'tool_use_id', 'toolCallId', 'last_assistant_message', 'lastAssistantMessage',
 ]);
 
 function fallbackSection(view) {
@@ -65,11 +67,26 @@ function kindBody(view) {
     if (ntype) el.appendChild(kvRow('类型', String(ntype)));
     return el;
   }
+  if (view.kind === 'assistant') {
+    // 优先级 3: transcript 增量叙事 —— 正文即事件主主体
+    const el = h('div', 'tool-body');
+    const bubble = h('div', 'msg-bubble msg-text');
+    bubble.textContent = view.assistantMessage || view.summary || '';
+    el.appendChild(bubble);
+    return el;
+  }
   if (view.kind === 'lifecycle' || view.kind === 'other') {
     const el = h('div', 'tool-body');
-    const bubble = h('div', 'lifecycle-text');
-    bubble.textContent = view.summary || view.hookEvent;
-    el.appendChild(bubble);
+    // 优先级 2: Stop 携带 last_assistant_message 时，结论文本为主体
+    if (view.assistantMessage) {
+      const bubble = h('div', 'msg-bubble msg-text assistant-bubble');
+      bubble.textContent = view.assistantMessage;
+      el.appendChild(bubble);
+    } else {
+      const bubble = h('div', 'lifecycle-text');
+      bubble.textContent = view.summary || view.hookEvent;
+      el.appendChild(bubble);
+    }
     if (view.raw?.stop_reason) el.appendChild(kvRow('stop_reason', String(view.raw.stop_reason)));
     if (view.raw?.message_count != null) el.appendChild(kvRow('消息数', String(view.raw.message_count)));
     return el;
@@ -100,6 +117,8 @@ export function buildEventCardContent(view) {
   title.appendChild(textEl('span', 'evcard-event', view.hookEvent));
   if (view.toolName) title.appendChild(textEl('span', 'ev-tag tool', view.toolName));
   if (view.mcp) title.appendChild(textEl('span', 'ev-tag sub', `${view.mcp.server} · ${view.mcp.method}`));
+  // FR-1.6: 配对完成标记
+  if (view.post) title.appendChild(textEl('span', 'ev-tag sub', `↳ ${view.post.hookEvent} 已合并`));
   const badge = statusBadge(view);
   if (badge) title.appendChild(textEl('span', `tl-badge b-${badge.toLowerCase()}`, badge));
   const close = textEl('button', 'evcard-close', '✕');
@@ -114,8 +133,11 @@ export function buildEventCardContent(view) {
   const body = kindBody(view);
   if (body) wrap.appendChild(body);
 
-  // FR-3 载荷区
-  const payload = renderPayloadSection(view);
+  // FR-3 载荷区（FR-1.6: 配对行用 Post 的 tool_response —— Pre 本身没有输出）
+  const payloadView = view.post
+    ? { ...view, raw: { ...view.raw, tool_response: view.post.raw?.tool_response ?? view.raw?.tool_response } }
+    : view;
+  const payload = renderPayloadSection(payloadView);
   if (payload) wrap.appendChild(payload);
 
   // FR-2.3 兜底区
@@ -125,6 +147,9 @@ export function buildEventCardContent(view) {
   const meta = h('div', 'evcard-meta');
   meta.appendChild(textEl('span', 'evcard-meta-item', `session ${truncateId(view.raw?.session_id, 12)}`));
   meta.appendChild(textEl('span', 'evcard-meta-item', formatTime(view.timestamp)));
+  if (view.toolUseId) {
+    meta.appendChild(textEl('span', 'evcard-meta-item', `call ${truncateId(view.toolUseId, 14)}`));
+  }
   if (view.transcriptPath) {
     meta.appendChild(textEl('span', 'evcard-meta-item', `transcript ${escapeHtml(view.transcriptPath)}`));
   }

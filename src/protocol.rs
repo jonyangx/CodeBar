@@ -624,6 +624,36 @@ impl HookInput {
             .map(|s| s.to_string())
     }
 
+    /// First non-empty string among the given extra-field keys.
+    fn extra_str_field(&self, keys: &[&str]) -> Option<String> {
+        for key in keys {
+            if let Some(v) = self.extra.get(*key).and_then(|v| v.as_str()) {
+                let trimmed = v.trim();
+                if !trimmed.is_empty() {
+                    return Some(trimmed.to_string());
+                }
+            }
+        }
+        None
+    }
+
+    /// Claude Code PreToolUse/PostToolUse 的 `tool_use_id`（Pi 别名 `toolCallId`）。
+    /// 同一次工具调用的 Pre/Post 事件凭此精确配对（优先级 1）。
+    pub fn extract_tool_use_id(&self) -> Option<String> {
+        self.extra_str_field(&["tool_use_id", "toolCallId"])
+    }
+
+    /// Stop / SubagentStop 携带的最终 assistant 文本（`last_assistant_message`）。
+    /// 官方建议用它而非解析 transcript（transcript 异步写入可能滞后）。
+    pub fn extract_assistant_message(&self) -> Option<String> {
+        self.extra_str_field(&["last_assistant_message", "lastAssistantMessage"])
+    }
+
+    /// Claude Code 通用字段：会话 transcript JSONL 路径（优先级 3 增量叙事源）。
+    pub fn extract_transcript_path(&self) -> Option<String> {
+        self.extra_str_field(&["transcript_path", "transcriptPath"])
+    }
+
     /// Build a concise human-readable summary for the timeline bubble.
     pub fn build_summary(&self) -> String {
         match self.hook_event_name.as_str() {
@@ -632,6 +662,11 @@ impl HookInput {
                 None => "会话启动".to_string(),
             },
             "SessionEnd" | "session_shutdown" => "会话结束".to_string(),
+            // 优先级 3 合成事件：transcript 增量叙事（模型在工具调用间说的话）
+            "AssistantNarrative" => self
+                .extract_assistant_message()
+                .map(|p| truncate_chars(&p, 180))
+                .unwrap_or_else(|| "模型发言".to_string()),
             "UserPromptSubmit" | "input" | "before_agent_start" => self
                 .extract_prompt()
                 .map(|p| truncate_chars(&p, 240))

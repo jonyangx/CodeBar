@@ -163,4 +163,66 @@ describe('extractEventView (FR-4 管线①)', () => {
     const view = extractEventView({ hook_event_name: 'BrandNewEvent', raw: { whatever: 1 } });
     expect(view.kind).toBe('other');
   });
+
+  // ---- 优先级 1/2/3 新字段 ----
+  it('toolUseId 优先取服务端提升字段，raw.tool_use_id / raw.toolCallId 依次回退', () => {
+    const hoisted = extractEventView({
+      hook_event_name: 'PreToolUse',
+      tool_use_id: 'toolu_hoisted',
+      raw: { tool_use_id: 'toolu_raw' },
+    });
+    expect(hoisted.toolUseId).toBe('toolu_hoisted');
+
+    const fromRaw = extractEventView({
+      hook_event_name: 'PostToolUse',
+      raw: { tool_use_id: 'toolu_raw' },
+    });
+    expect(fromRaw.toolUseId).toBe('toolu_raw');
+
+    const pi = extractEventView({
+      hook_event_name: 'tool_result',
+      raw: { toolCallId: 'pi-call-1' },
+    });
+    expect(pi.toolUseId).toBe('pi-call-1');
+
+    const none = extractEventView({ hook_event_name: 'PermissionRequest', raw: {} });
+    expect(none.toolUseId).toBeNull();
+  });
+
+  it('assistantMessage 取提升字段或 raw.last_assistant_message 回退', () => {
+    const stop = extractEventView({
+      hook_event_name: 'Stop',
+      kind: 'lifecycle',
+      assistant_message: '全部完成。',
+      raw: {},
+    });
+    expect(stop.assistantMessage).toBe('全部完成。');
+
+    const fromRaw = extractEventView({
+      hook_event_name: 'Stop',
+      raw: { last_assistant_message: '来自 raw 的结论' },
+    });
+    expect(fromRaw.assistantMessage).toBe('来自 raw 的结论');
+
+    const none = extractEventView({ hook_event_name: 'Stop', raw: {} });
+    expect(none.assistantMessage).toBeNull();
+  });
+
+  it('AssistantNarrative 合成事件 kind=assistant', () => {
+    const view = extractEventView({
+      hook_event_name: 'AssistantNarrative',
+      assistant_message: '我先看一下入口文件。',
+    });
+    expect(view.kind).toBe('assistant');
+    expect(view.assistantMessage).toBe('我先看一下入口文件。');
+  });
+
+  it('非字符串 tool_use_id / assistant_message 优雅穿透为 null（NFR-5）', () => {
+    const view = extractEventView({
+      hook_event_name: 'PreToolUse',
+      raw: { tool_use_id: 42, last_assistant_message: { text: 'x' } },
+    });
+    expect(view.toolUseId).toBeNull();
+    expect(view.assistantMessage).toBeNull();
+  });
 });

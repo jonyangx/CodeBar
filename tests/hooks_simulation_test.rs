@@ -1205,3 +1205,139 @@ async fn test_root_html_and_health_counters() {
 
     reaper.abort();
 }
+
+// ============================================================================
+// 优先级 1/2/3 端到端: transcript 叙事流 + Pre/Post 配对字段 + Stop 结论
+// ============================================================================
+
+#[tokio::test]
+async fn test_transcript_narrative_pairing_and_stop_conclusion() {
+    let (base, state, _reaper) = spawn_test_server(ServerConfig::default()).await;
+    let client = reqwest::Client::new();
+    let session_id = "sess-tail-e2e";
+
+    // 构造临时 transcript 文件（格式参照本地 ~/.claude/projects/*.jsonl 实测结构）
+    let transcript = std::env::temp_dir().join(format!("codebar-test-{}.jsonl", uuid::Uuid::new_v4()));
+    let narrative_line = r#"{"type":"assistant","uuid":"n1","isSidechain":false,"message":{"role":"assistant","content":[{"type":"text","text":"我先检查服务端入口，再补充叙事事件测试。"}]}}"#;
+    std::fs::write(&transcript, format!("{}\n", narrative_line)).expect("write transcript");
+    let transcript_path = transcript.to_string_lossy().to_string();
+
+    // 1) PreToolUse（携带 transcript_path + tool_use_id）→ 叙事应先行入列
+    client
+        .post(format!("{}/hook", base))
+        .json(&json!({
+            "session_id": session_id,
+            "hook_event_name": "PreToolUse",
+            "tool_name": "Bash",
+            "tool_use_id": "toolu_e2e_01",
+            "transcript_path": transcript_path,
+            "tool_input": { "command": "cargo test" }
+        }))
+        .send()
+        .await
+        .expect("send PreToolUse");
+
+    // 2) PostToolUse（同 tool_use_id）
+    client
+        .post(format!("{}/hook", base))
+        .json(&json!({
+            "session_id": session_id,
+            "hook_event_name": "PostToolUse",
+            "tool_name": "Bash",
+            "tool_use_id": "toolu_e2e_01",
+            "tool_response": { "stdout": "test result: ok. 20 passed" }
+        }))
+        .send()
+        .await
+        .expect("send PostToolUse");
+
+    // 3) Stop（last_assistant_message 结论）
+    client
+        .post(format!("{}/hook", base))
+        .json(&json!({
+            "session_id": session_id,
+            "hook_event_name": "Stop",
+            "stop_reason": "end_turn",
+            "last_assistant_message": "端到端验证完成，共 2 项断言。"
+        }))
+        .send()
+        .await
+        .expect("send Stop");
+
+    let sess = state.get_session(session_id).await.expect("session exists");
+    let names: Vec<&str> = sess.events.iter().map(|e| e.hook_event_name.as_str()).collect();
+
+    // 叙事事件先于工具事件（「模型说 → 模型做」顺序）
+    assert_eq!(
+        names,
+        vec!["AssistantNarrative", "PreToolUse", "PostToolUse", "Stop"],
+        "event sequence mismatch: {names:?}"
+    );
+    let narrative = &sess.events[0];
+    assert!(
+        narrative.summary.contains("叙事事件测试"),
+        "narrative summary should carry text, got: {}",
+        narrative.summary
+    );
+    assert!(narrative.assistant_message.is_some());
+
+    // Pre/Post 携带配对键；Stop 携带结论文本
+    assert_eq!(sess.events[1].tool_use_id.as_deref(), Some("toolu_e2e_01"));
+    assert_eq!(sess.events[2].tool_use_id.as_deref(), Some("toolu_e2e_01"));
+    assert_eq!(
+        sess.events[3].assistant_message.as_deref(),
+        Some("端到端验证完成，共 2 项断言。")
+    );
+
+    // 4) 增量语义：再次 PreToolUse 且 transcript 无新内容 → 不产生重复叙事
+    client
+        .post(format!("{}/hook", base))
+        .json(&json!({
+            "session_id": session_id,
+            "hook_event_name": "PreToolUse",
+            "tool_name": "Read",
+            "tool_use_id": "toolu_e2e_02",
+            "transcript_path": transcript_path,
+            "tool_input": { "file_path": "/tmp/x.rs" }
+        }))
+        .send()
+        .await
+        .expect("send second PreToolUse");
+
+    // 5) transcript 追加新叙事 → 只消费新增行
+    let narrative_line2 = r#"{"type":"assistant","uuid":"n2","message":{"role":"assistant","content":[{"type":"text","text":"增量叙事第二条。"}]}}"#;
+    use std::io::Write;
+    let mut f = std::fs::OpenOptions::new().append(true).open(&transcript).expect("open transcript");
+    writeln!(f, "{}", narrative_line2).expect("append");
+    drop(f);
+
+    client
+        .post(format!("{}/hook", base))
+        .json(&json!({
+            "session_id": session_id,
+            "hook_event_name": "PreToolUse",
+            "tool_name": "Edit",
+            "tool_use_id": "toolu_e2e_03",
+            "transcript_path": transcript_path,
+            "tool_input": { "file_path": "/tmp/x.rs" }
+        }))
+        .send()
+        .await
+        .expect("send third PreToolUse");
+
+    let sess = state.get_session(session_id).await.expect("session exists");
+    let narratives: Vec<_> = sess
+        .events
+        .iter()
+        .filter(|e| e.hook_event_name == "AssistantNarrative")
+        .collect();
+    // 第二次 Pre 无新内容（不重复消费 n1），第三次 Pre 只消费 n2
+    assert_eq!(narratives.len(), 2, "should have exactly 2 narrative events");
+    assert!(
+        narratives[1].summary.contains("增量叙事第二条"),
+        "second narrative should be the newly appended line, got: {}",
+        narratives[1].summary
+    );
+
+    let _ = std::fs::remove_file(&transcript);
+}

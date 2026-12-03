@@ -3,7 +3,7 @@
 
 import { extractEventView } from './pipeline.js';
 import { eventColor, statusBadge } from './colors.js';
-import { groupEvents, applyFilters } from './timeline-model.js';
+import { groupEvents, applyFilters, pairToolEvents, POST_PAIR_EVENTS } from './timeline-model.js';
 import { buildInteractionCard } from './interaction.js';
 import { escapeHtml, formatTime } from './util.js';
 import { h, textEl } from './ui.js';
@@ -55,14 +55,15 @@ export function createTimeline({ container, filterBar, serverNow, onSelectEvent 
     });
   }
 
-  const views = () => records.map((ev) => extractEventView(ev));
+  // FR-1.6: 视图流先经 Pre/Post 配对，PostToolUse 并入对应 PreToolUse 行
+  const views = () => pairToolEvents(records.map((ev) => extractEventView(ev)));
   const filtered = () => {
     const nowMs = serverNow();
     return applyFilters(views(), { ...filters, nowMs });
   };
 
-  function updateCount() {
-    const shown = filtered().length;
+  function updateCount(shownCount = null) {
+    const shown = shownCount ?? filtered().length;
     $count.textContent = filters.denyOnly || filters.tool || filters.keyword || filters.timeRangeSecs
       ? `${shown} / ${records.length} 条` : '';
   }
@@ -73,11 +74,13 @@ export function createTimeline({ container, filterBar, serverNow, onSelectEvent 
     row.setAttribute('data-event-id', view.id);
     const color = eventColor(view);
     row.classList.add(color.cls);
+    if (view.pending) row.classList.add('pending');
 
     row.appendChild(textEl('span', 'tl-time', formatTime(view.timestamp)));
     row.appendChild(textEl('span', `tl-marker ${color.cls}`, color.marker));
     row.appendChild(textEl('span', 'ev-tag', view.hookEvent));
     if (view.toolName) row.appendChild(textEl('span', 'ev-tag tool', view.toolName));
+    if (view.post) row.appendChild(textEl('span', 'ev-tag sub', '↳ 已完成'));
     row.appendChild(textEl('span', 'tl-summary', view.summary || ''));
     const badge = statusBadge(view);
     if (badge) row.appendChild(textEl('span', `tl-badge b-${badge.toLowerCase()}`, badge));
@@ -114,6 +117,27 @@ export function createTimeline({ container, filterBar, serverNow, onSelectEvent 
     return row;
   }
 
+  // 优先级 2/3: 模型叙事气泡 —— Stop 结论（last_assistant_message）与
+  // transcript 增量叙事（AssistantNarrative）共用，借鉴 ccglass 的 assistant 行。
+  function buildAssistantRow(view) {
+    const row = h('div', 'bubble-row align-left');
+    row.setAttribute('data-event-id', view.id);
+    const isConclusion = view.kind === 'lifecycle';
+    const tag = isConclusion
+      ? `✎ ${escapeHtml(view.hookEvent)} · 模型结论`
+      : '✎ 模型发言';
+    row.innerHTML = `
+      <div class="bubble assistant">
+        <div class="bubble-head">
+          <div class="bubble-tags"><span class="ev-tag assistant">${tag}</span></div>
+          <span class="bubble-time">${formatTime(view.timestamp)}</span>
+        </div>
+        <div class="bubble-summary">${escapeHtml(view.assistantMessage || view.summary || '')}</div>
+      </div>`;
+    row.addEventListener('click', () => onSelectEvent(view));
+    return row;
+  }
+
   function buildNode(view, ev) {
     if (view.interaction) {
       const row = h('div', 'bubble-row card-row');
@@ -121,12 +145,14 @@ export function createTimeline({ container, filterBar, serverNow, onSelectEvent 
       row.appendChild(buildInteractionCard(ev, { serverNow }));
       return row;
     }
+    if (view.kind === 'assistant') return buildAssistantRow(view);
     if (view.kind === 'prompt') return buildPromptRow(view);
+    if (view.kind === 'lifecycle' && view.assistantMessage) return buildAssistantRow(view);
     if (view.kind === 'lifecycle') return buildLifecycleRow(view);
     return buildRow(view, ev);
   }
 
-  function buildGroup(seg) {
+  function buildGroup(seg, byId) {
     const el = h('div', 'tl-group');
     el.setAttribute('data-group-key', seg.key);
     const color = eventColor(seg.events[0]);
@@ -149,7 +175,7 @@ export function createTimeline({ container, filterBar, serverNow, onSelectEvent 
     });
 
     for (const view of seg.events) {
-      const ev = records.find((r) => r.id === view.id);
+      const ev = byId.get(view.id);
       if (ev) body.appendChild(buildRow(view, ev));
     }
     el.append(head, body);
@@ -161,24 +187,42 @@ export function createTimeline({ container, filterBar, serverNow, onSelectEvent 
     const list = filtered();
     container.innerHTML = '';
     segments = groupEvents(list);
+    // id -> record 一次建表，避免逐行 records.find 的 O(n²)
+    const byId = new Map(records.map((r) => [r.id, r]));
     for (const seg of segments) {
       if (seg.type === 'group') {
-        container.appendChild(buildGroup(seg));
+        container.appendChild(buildGroup(seg, byId));
       } else {
-        const ev = records.find((r) => r.id === seg.view.id);
+        const ev = byId.get(seg.view.id);
         if (ev) container.appendChild(buildNode(seg.view, ev));
       }
     }
     if (list.length === 0) {
       container.appendChild(textEl('div', 'tl-empty', records.length === 0 ? '暂无事件' : '当前过滤器无匹配事件'));
     }
-    updateCount();
+    updateCount(list.length);
   }
 
   // ---- 增量更新（保持待确认卡片输入状态不被整体重绘破坏） ----
   function appendEvent(ev) {
-    const view = extractEventView(ev);
     records.push(ev);
+    const rawView = extractEventView(ev);
+
+    // FR-1.6: PostToolUse/PostToolUseFailure/tool_result 到达时并入匹配的
+    // PreToolUse 行（重绘该行呈现完成状态），不独立成行；
+    // 找不到匹配 Pre（服务重启等）则落入常规路径独立成行（NFR-5 兜底）。
+    if (!rawView.interaction && rawView.toolUseId && POST_PAIR_EVENTS.has(rawView.hookEvent)) {
+      const paired = pairToolEvents(records.map((r) => extractEventView(r)));
+      const mergedPre = paired.find((v) => v.toolUseId === rawView.toolUseId && v.post);
+      if (mergedPre) {
+        const preEv = records.find((r) => r.id === mergedPre.id);
+        if (preEv) replaceEvent(preEv);
+        return;
+      }
+    }
+
+    // 单条视图过一遍配对：未决 PreToolUse 由此获得 pending 标记（RUN 徽标）
+    const view = pairToolEvents([rawView])[0];
     if (!applyFilters([view], { ...filters, nowMs: serverNow() }).length) {
       updateCount();
       return;
@@ -204,7 +248,8 @@ export function createTimeline({ container, filterBar, serverNow, onSelectEvent 
           container.querySelector(`[data-event-id="${CSS.escape(v.id)}"]`)?.remove();
         }
         last.type = 'group';
-        const el = buildGroup(last);
+        const byId = new Map(records.map((r) => [r.id, r]));
+        const el = buildGroup(last, byId);
         el.setAttribute('data-group-key', key);
         container.appendChild(el);
         if (!expandedGroups.has(key)) expandedGroups.delete(key);
@@ -229,11 +274,13 @@ export function createTimeline({ container, filterBar, serverNow, onSelectEvent 
 
   function replaceEvent(ev) {
     const old = container.querySelector(`[data-event-id="${CSS.escape(ev.id)}"]`);
-    const view = extractEventView(ev);
     if (!old) { render(); return; }
+    // 用配对后的完整视图重绘（FR-1.6: Post 回填后 Pre 行需呈现完成/错误状态）
+    const paired = pairToolEvents(records.map((r) => extractEventView(r)));
+    const view = paired.find((v) => v.id === ev.id) || extractEventView(ev);
     const next = buildNode(view, ev);
     old.replaceWith(next);
-    // interaction 状态变化影响徽标，轻量刷新计数
+    // interaction / 配对状态变化影响徽标，轻量刷新计数
     updateCount();
   }
 
