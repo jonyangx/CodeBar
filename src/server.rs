@@ -1,0 +1,456 @@
+use std::convert::Infallible;
+use std::time::Duration;
+
+use axum::extract::{Path, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::sse::{Event, KeepAlive, Sse};
+#[cfg(not(debug_assertions))]
+use axum::response::Html;
+use axum::response::IntoResponse;
+use axum::routing::{delete, get, post};
+use axum::{Json, Router};
+#[cfg(debug_assertions)]
+use axum::{
+    extract::Request,
+    http::HeaderValue,
+    middleware::{self, Next},
+    response::Response,
+};
+use futures_util::stream::{self, Stream};
+use serde::Serialize;
+use tower_http::cors::{Any, CorsLayer};
+#[cfg(debug_assertions)]
+use tower_http::services::{ServeDir, ServeFile};
+
+use crate::protocol::{
+    build_continue_output, build_hook_output, build_timeout_output, HookInput, HookOutput,
+    UserResponsePayload,
+};
+use crate::state::{now_millis, AppState, InteractionStatus, SessionView};
+
+// Release builds embed the page so the binary stays self-contained.
+#[cfg(not(debug_assertions))]
+const INDEX_HTML: &str = include_str!("../static/index.html");
+
+/// Build the complete Axum router for Codebar.
+pub fn build_router(state: AppState) -> Router {
+    let cors = CorsLayer::new()
+        .allow_origin(Any)
+        .allow_methods(Any)
+        .allow_headers(Any);
+
+    index_router()
+        .route("/health", get(health_handler))
+        // Hook ingestion endpoints (primary + agent-specific + aliases)
+        .route("/hook", post(handle_hook))
+        .route("/hook/claude", post(handle_claude_hook))
+        .route("/hook/pi", post(handle_pi_hook))
+        .route("/hooks", post(handle_hook))
+        .route("/api/hook", post(handle_hook))
+        // User response endpoints (Web UI + cc-island compatible)
+        .route("/api/pending/:id/respond", post(handle_pending_respond))
+        .route("/response", post(handle_compat_response))
+        // Session query & management API
+        .route("/api/sessions", get(list_sessions_handler))
+        .route("/api/sessions/:id", get(get_session_handler))
+        .route("/api/sessions/:id", delete(delete_session_handler))
+        // Real-time SSE stream
+        .route("/api/events", get(sse_events_handler))
+        .layer(cors)
+        .with_state(state)
+}
+
+/// Router fragment serving the web UI at `/`.
+///
+/// Debug builds read `static/` from disk on every request, so a plain browser
+/// refresh shows edits without recompiling (responses are sent with
+/// `Cache-Control: no-cache`). Release builds keep the compile-time embed so
+/// the binary is self-contained.
+#[cfg(debug_assertions)]
+fn index_router() -> Router<AppState> {
+    let static_dir = concat!(env!("CARGO_MANIFEST_DIR"), "/static");
+    let index_path = concat!(env!("CARGO_MANIFEST_DIR"), "/static/index.html");
+    Router::new()
+        .route_service("/", ServeFile::new(index_path))
+        .fallback_service(ServeDir::new(static_dir))
+        .layer(middleware::from_fn(no_cache_layer))
+}
+
+#[cfg(not(debug_assertions))]
+fn index_router() -> Router<AppState> {
+    Router::new().route("/", get(index_handler))
+}
+
+/// Debug-only middleware forcing browsers to revalidate static files on every
+/// request, avoiding heuristic caching of edited assets.
+#[cfg(debug_assertions)]
+async fn no_cache_layer(req: Request, next: Next) -> Response {
+    let mut res = next.run(req).await;
+    res.headers_mut()
+        .insert(axum::http::header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    res
+}
+
+#[cfg(not(debug_assertions))]
+async fn index_handler() -> Html<&'static str> {
+    Html(INDEX_HTML)
+}
+
+#[derive(Serialize)]
+struct HealthResponse {
+    status: &'static str,
+    uptime_secs: u64,
+    sessions: usize,
+    pending: usize,
+    port: u16,
+    wait_timeout_secs: u64,
+    dim_after_secs: u64,
+    expire_after_secs: u64,
+}
+
+async fn health_handler(State(state): State<AppState>) -> impl IntoResponse {
+    let (sessions, pending) = state.stats().await;
+    let uptime_secs = now_millis().saturating_sub(state.started_at) / 1000;
+    let shutting_down = state.is_shutting_down();
+    let code = if shutting_down {
+        StatusCode::SERVICE_UNAVAILABLE
+    } else {
+        StatusCode::OK
+    };
+    (
+        code,
+        Json(HealthResponse {
+            status: if shutting_down { "shutting_down" } else { "ok" },
+            uptime_secs,
+            sessions,
+            pending,
+            port: state.config.port,
+            wait_timeout_secs: state.config.wait_timeout_secs,
+            dim_after_secs: state.config.dim_after_secs,
+            expire_after_secs: state.config.expire_after_secs,
+        }),
+    )
+}
+
+/// Drop guard to mark a waiting interaction as cancelled if the HTTP client disconnects prematurely.
+struct WaiterDropGuard {
+    state: AppState,
+    interaction_id: String,
+    armed: bool,
+}
+
+impl WaiterDropGuard {
+    fn new(state: AppState, interaction_id: String) -> Self {
+        Self {
+            state,
+            interaction_id,
+            armed: true,
+        }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for WaiterDropGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            let state = self.state.clone();
+            let id = self.interaction_id.clone();
+            tokio::spawn(async move {
+                state
+                    .mark_interaction_ended(
+                        &id,
+                        InteractionStatus::Cancelled,
+                        "客户端连接已关闭或已在终端处理",
+                    )
+                    .await;
+            });
+        }
+    }
+}
+
+/// Handle incoming hook POST JSON from Claude CLI / Pi Agent CLI.
+async fn handle_hook(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(mut input): Json<HookInput>,
+) -> Json<HookOutput> {
+    apply_client_hint(&mut input, &headers, None);
+    process_hook(state, input).await
+}
+
+/// Handle incoming hook explicitly tagged as Claude CLI (`POST /hook/claude`).
+async fn handle_claude_hook(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(mut input): Json<HookInput>,
+) -> Json<HookOutput> {
+    apply_client_hint(&mut input, &headers, Some("claude-cli"));
+    process_hook(state, input).await
+}
+
+/// Handle incoming hook explicitly tagged as Pi Agent CLI (`POST /hook/pi`).
+async fn handle_pi_hook(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(mut input): Json<HookInput>,
+) -> Json<HookOutput> {
+    apply_client_hint(&mut input, &headers, Some("pi-agent"));
+    process_hook(state, input).await
+}
+
+fn apply_client_hint(input: &mut HookInput, headers: &HeaderMap, route_default: Option<&str>) {
+    if input
+        .client
+        .as_deref()
+        .map(|s| !s.trim().is_empty())
+        .unwrap_or(false)
+    {
+        return;
+    }
+    if let Some(hdr) = headers
+        .get("x-codebar-client")
+        .or_else(|| headers.get("x-agent-type"))
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        input.client = Some(hdr.to_string());
+        return;
+    }
+    if let Some(default_client) = route_default {
+        input.client = Some(default_client.to_string());
+    }
+}
+
+async fn process_hook(state: AppState, input: HookInput) -> Json<HookOutput> {
+    tracing::info!(
+        session_id = %input.session_id,
+        agent = ?input.infer_agent_kind(),
+        event = %input.hook_event_name,
+        tool = ?input.tool_name,
+        blocking = input.is_blocking(),
+        "Hook received"
+    );
+
+    if !input.is_blocking() {
+        state.record_event(&input).await;
+        return Json(build_continue_output());
+    }
+
+    if state.is_shutting_down() {
+        tracing::warn!(
+            session_id = %input.session_id,
+            event = %input.hook_event_name,
+            "Server is shutting down; failing open on blocking hook"
+        );
+        return Json(build_continue_output());
+    }
+
+    let timeout_secs = state.config.wait_timeout_secs;
+    let (interaction_id, _event_id, questions, rx) = state.register_blocking_event(&input).await;
+    let mut guard = WaiterDropGuard::new(state.clone(), interaction_id.clone());
+
+    tracing::info!(
+        session_id = %input.session_id,
+        interaction_id = %interaction_id,
+        timeout_secs = timeout_secs,
+        "Holding HTTP request waiting for user confirmation"
+    );
+
+    match tokio::time::timeout(Duration::from_secs(timeout_secs), rx).await {
+        Ok(Ok(response)) => {
+            guard.disarm();
+            let output = build_hook_output(&input, &questions, &response);
+            tracing::info!(
+                session_id = %input.session_id,
+                interaction_id = %interaction_id,
+                continue_exec = output.continue_exec,
+                "User confirmed; resuming hook response"
+            );
+            Json(output)
+        }
+        Ok(Err(_)) => {
+            // Cancelled (e.g., SessionEnd or manual session deletion)
+            guard.disarm();
+            tracing::info!(
+                session_id = %input.session_id,
+                interaction_id = %interaction_id,
+                "Waiting interaction cancelled"
+            );
+            Json(build_continue_output())
+        }
+        Err(_) => {
+            guard.disarm();
+            state
+                .mark_interaction_ended(
+                    &interaction_id,
+                    InteractionStatus::Timeout,
+                    &format!("等待用户确认超时 ({} 秒)", timeout_secs),
+                )
+                .await;
+            tracing::warn!(
+                session_id = %input.session_id,
+                interaction_id = %interaction_id,
+                timeout_secs = timeout_secs,
+                "Waiting interaction timed out"
+            );
+            Json(build_timeout_output(&input.hook_event_name, timeout_secs))
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct SessionsResponse {
+    server_time: u64,
+    dim_after_secs: u64,
+    expire_after_secs: u64,
+    wait_timeout_secs: u64,
+    sessions: Vec<SessionView>,
+}
+
+async fn list_sessions_handler(State(state): State<AppState>) -> Json<SessionsResponse> {
+    let sessions = state.list_sessions().await;
+    Json(SessionsResponse {
+        server_time: now_millis(),
+        dim_after_secs: state.config.dim_after_secs,
+        expire_after_secs: state.config.expire_after_secs,
+        wait_timeout_secs: state.config.wait_timeout_secs,
+        sessions,
+    })
+}
+
+async fn get_session_handler(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<SessionView>, StatusCode> {
+    state
+        .get_session(&id)
+        .await
+        .map(Json)
+        .ok_or(StatusCode::NOT_FOUND)
+}
+
+async fn delete_session_handler(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Json<serde_json::Value> {
+    let removed = state.delete_session(&id).await;
+    Json(serde_json::json!({ "success": removed }))
+}
+
+async fn handle_pending_respond(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(payload): Json<UserResponsePayload>,
+) -> impl IntoResponse {
+    match state.resolve_interaction(&id, payload).await {
+        Ok(summary) => (
+            StatusCode::OK,
+            Json(serde_json::json!({
+                "success": true,
+                "interaction_id": id,
+                "summary": summary
+            })),
+        ),
+        Err(err) => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({
+                "success": false,
+                "error": err
+            })),
+        ),
+    }
+}
+
+/// cc-island compatible POST /response endpoint
+async fn handle_compat_response(
+    State(state): State<AppState>,
+    Json(payload): Json<UserResponsePayload>,
+) -> impl IntoResponse {
+    let Some(id) = payload.popup_id.clone() else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "success": false,
+                "error": "missing popup_id"
+            })),
+        );
+    };
+
+    match state.resolve_interaction(&id, payload).await {
+        Ok(summary) => (
+            StatusCode::OK,
+            Json(serde_json::json!({
+                "success": true,
+                "popup_id": id,
+                "summary": summary
+            })),
+        ),
+        Err(err) => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({
+                "success": false,
+                "error": err
+            })),
+        ),
+    }
+}
+
+async fn sse_events_handler(
+    State(state): State<AppState>,
+) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
+    let rx = state.subscribe();
+    let shutdown_rx = state.subscribe_shutdown();
+
+    let stream = stream::unfold((rx, shutdown_rx, false), |(mut rx, mut shutdown_rx, done)| async move {
+        if done {
+            return None;
+        }
+        if *shutdown_rx.borrow() {
+            let ev = Event::default()
+                .event("shutdown")
+                .data(r#"{"type":"shutdown"}"#);
+            return Some((Ok(ev), (rx, shutdown_rx, true)));
+        }
+
+        loop {
+            tokio::select! {
+                biased;
+                changed = shutdown_rx.changed() => {
+                    if changed.is_err() || *shutdown_rx.borrow() {
+                        let ev = Event::default()
+                            .event("shutdown")
+                            .data(r#"{"type":"shutdown"}"#);
+                        return Some((Ok(ev), (rx, shutdown_rx, true)));
+                    }
+                }
+                recv = rx.recv() => {
+                    match recv {
+                        Ok(payload) => {
+                            if let Ok(json) = serde_json::to_string(&payload) {
+                                let ev = Event::default().event("message").data(json);
+                                return Some((Ok(ev), (rx, shutdown_rx, false)));
+                            }
+                        }
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
+                            tracing::debug!(lagged = n, "SSE subscriber lagged; continuing");
+                            continue;
+                        }
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => {
+                            return None;
+                        }
+                    }
+                }
+            }
+        }
+    });
+
+    Sse::new(stream).keep_alive(
+        KeepAlive::new()
+            .interval(Duration::from_secs(15))
+            .text("ping"),
+    )
+}

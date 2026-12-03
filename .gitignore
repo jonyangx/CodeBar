@@ -1,0 +1,6 @@
+/target
+/run
+/bin
+*.log
+*.pid
+.DS_Store

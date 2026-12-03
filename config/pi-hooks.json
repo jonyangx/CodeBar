@@ -1,0 +1,230 @@
+{
+  "client": "pi-agent",
+  "serverUrl": "http://127.0.0.1:17527/hook/pi",
+  "hooks": {
+    "session_start": [
+      {
+        "hooks": [
+          {
+            "type": "http",
+            "url": "http://127.0.0.1:17527/hook/pi",
+            "headers": {
+              "X-Codebar-Client": "pi-agent"
+            },
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "session_shutdown": [
+      {
+        "hooks": [
+          {
+            "type": "http",
+            "url": "http://127.0.0.1:17527/hook/pi",
+            "headers": {
+              "X-Codebar-Client": "pi-agent"
+            },
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "input": [
+      {
+        "hooks": [
+          {
+            "type": "http",
+            "url": "http://127.0.0.1:17527/hook/pi",
+            "headers": {
+              "X-Codebar-Client": "pi-agent"
+            },
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "before_agent_start": [
+      {
+        "hooks": [
+          {
+            "type": "http",
+            "url": "http://127.0.0.1:17527/hook/pi",
+            "headers": {
+              "X-Codebar-Client": "pi-agent"
+            },
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "agent_start": [
+      {
+        "hooks": [
+          {
+            "type": "http",
+            "url": "http://127.0.0.1:17527/hook/pi",
+            "headers": {
+              "X-Codebar-Client": "pi-agent"
+            },
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "agent_end": [
+      {
+        "hooks": [
+          {
+            "type": "http",
+            "url": "http://127.0.0.1:17527/hook/pi",
+            "headers": {
+              "X-Codebar-Client": "pi-agent"
+            },
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "turn_start": [
+      {
+        "hooks": [
+          {
+            "type": "http",
+            "url": "http://127.0.0.1:17527/hook/pi",
+            "headers": {
+              "X-Codebar-Client": "pi-agent"
+            },
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "turn_end": [
+      {
+        "hooks": [
+          {
+            "type": "http",
+            "url": "http://127.0.0.1:17527/hook/pi",
+            "headers": {
+              "X-Codebar-Client": "pi-agent"
+            },
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "tool_call": [
+      {
+        "hooks": [
+          {
+            "type": "http",
+            "url": "http://127.0.0.1:17527/hook/pi",
+            "headers": {
+              "X-Codebar-Client": "pi-agent"
+            },
+            "timeout": 300
+          }
+        ]
+      }
+    ],
+    "tool_result": [
+      {
+        "hooks": [
+          {
+            "type": "http",
+            "url": "http://127.0.0.1:17527/hook/pi",
+            "headers": {
+              "X-Codebar-Client": "pi-agent"
+            },
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "permission_request": [
+      {
+        "hooks": [
+          {
+            "type": "http",
+            "url": "http://127.0.0.1:17527/hook/pi",
+            "headers": {
+              "X-Codebar-Client": "pi-agent"
+            },
+            "timeout": 300
+          }
+        ]
+      }
+    ],
+    "ask_user": [
+      {
+        "hooks": [
+          {
+            "type": "http",
+            "url": "http://127.0.0.1:17527/hook/pi",
+            "headers": {
+              "X-Codebar-Client": "pi-agent"
+            },
+            "timeout": 300
+          }
+        ]
+      }
+    ],
+    "session_before_compact": [
+      {
+        "hooks": [
+          {
+            "type": "http",
+            "url": "http://127.0.0.1:17527/hook/pi",
+            "headers": {
+              "X-Codebar-Client": "pi-agent"
+            },
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "session_compact": [
+      {
+        "hooks": [
+          {
+            "type": "http",
+            "url": "http://127.0.0.1:17527/hook/pi",
+            "headers": {
+              "X-Codebar-Client": "pi-agent"
+            },
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "user_bash": [
+      {
+        "hooks": [
+          {
+            "type": "http",
+            "url": "http://127.0.0.1:17527/hook/pi",
+            "headers": {
+              "X-Codebar-Client": "pi-agent"
+            },
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "model_select": [
+      {
+        "hooks": [
+          {
+            "type": "http",
+            "url": "http://127.0.0.1:17527/hook/pi",
+            "headers": {
+              "X-Codebar-Client": "pi-agent"
+            },
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  }
+}
