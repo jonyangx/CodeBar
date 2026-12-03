@@ -28,9 +28,11 @@ use crate::protocol::{
 };
 use crate::state::{now_millis, AppState, InteractionStatus, SessionView};
 
-// Release builds embed the page so the binary stays self-contained.
+// Release builds embed the built page (Vite single-file output) so the binary
+// stays self-contained. Run `scripts/build.sh` (or `cd web && npm run build`)
+// before `cargo build --release`; the artifact must exist at compile time.
 #[cfg(not(debug_assertions))]
-const INDEX_HTML: &str = include_str!("../static/index.html");
+const INDEX_HTML: &str = include_str!("../static/dist/index.html");
 
 /// Build the complete Axum router for Codebar.
 pub fn build_router(state: AppState) -> Router {
@@ -68,8 +70,8 @@ pub fn build_router(state: AppState) -> Router {
 /// the binary is self-contained.
 #[cfg(debug_assertions)]
 fn index_router() -> Router<AppState> {
-    let static_dir = concat!(env!("CARGO_MANIFEST_DIR"), "/static");
-    let index_path = concat!(env!("CARGO_MANIFEST_DIR"), "/static/index.html");
+    let static_dir = concat!(env!("CARGO_MANIFEST_DIR"), "/static/dist");
+    let index_path = concat!(env!("CARGO_MANIFEST_DIR"), "/static/dist/index.html");
     Router::new()
         .route_service("/", ServeFile::new(index_path))
         .fallback_service(ServeDir::new(static_dir))
