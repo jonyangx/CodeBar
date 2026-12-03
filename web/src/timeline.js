@@ -15,7 +15,7 @@ const TIME_RANGES = [
   { value: 3600, label: '最近 1 小时' },
 ];
 
-export function createTimeline({ container, filterBar, serverNow, onSelectEvent }) {
+export function createTimeline({ container, filterBar, serverNow, onSelectEvent, onRender }) {
   let records = [];           // EventRecord[]
   let segments = [];          // 最近一次渲染的段（增量 append 用）
   const expandedGroups = new Set();
@@ -92,6 +92,8 @@ export function createTimeline({ container, filterBar, serverNow, onSelectEvent 
   function buildPromptRow(view) {
     const row = h('div', 'bubble-row align-right');
     row.setAttribute('data-event-id', view.id);
+    // 锚点标记: 悬浮导航条凭此在用户提问之间跳转（scroll-nav.js）
+    row.setAttribute('data-anchor', 'prompt');
     row.innerHTML = `
       <div class="bubble">
         <div class="bubble-head">
@@ -201,6 +203,7 @@ export function createTimeline({ container, filterBar, serverNow, onSelectEvent 
       container.appendChild(textEl('div', 'tl-empty', records.length === 0 ? '暂无事件' : '当前过滤器无匹配事件'));
     }
     updateCount(list.length);
+    if (onRender) onRender();
   }
 
   // ---- 增量更新（保持待确认卡片输入状态不被整体重绘破坏） ----

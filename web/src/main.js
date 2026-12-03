@@ -4,6 +4,7 @@
 import './style.css';
 import { createTimeline } from './timeline.js';
 import { createDrawer } from './card.js';
+import { createScrollNav } from './scroll-nav.js';
 import { extractEventView } from './pipeline.js';
 import { escapeHtml, formatTime, formatDuration } from './util.js';
 
@@ -50,8 +51,11 @@ const timeline = createTimeline({
   filterBar: document.getElementById('filter-bar'),
   serverNow,
   onSelectEvent: (view) => drawer.open(view),
+  // 过滤器/增量更新改变内容高度后，同步导航条拖块位置
+  onRender: () => scrollNav.refresh(),
 });
 const drawer = createDrawer({ overlayEl: $drawerOverlay, drawerEl: $drawer });
+const scrollNav = createScrollNav({ scrollEl: document.getElementById('timeline') });
 
 $curlHint.textContent = `curl -X POST ${location.origin}/hook \\
   -H "Content-Type: application/json" \\
@@ -113,12 +117,21 @@ document.addEventListener('webkitfullscreenchange', updateFullscreenBtn);
 
 document.addEventListener('keydown', (e) => {
   const t = e.target;
-  if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return;
+  if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) return;
   if (e.metaKey || e.ctrlKey || e.altKey) return;
   const k = e.key.toLowerCase();
   if (k === 's') toggleSidebar();
   else if (k === 'f') toggleFullscreen();
+  else if (k === 'home') scrollTimelineToEdge('top');
+  else if (k === 'end') scrollTimelineToEdge('bottom');
 });
+
+function scrollTimelineToEdge(edge) {
+  const el = document.getElementById('timeline');
+  if (!el || el.style.display === 'none') return;
+  if (edge === 'top') el.scrollTo({ top: 0, behavior: 'smooth' });
+  else scrollTimelineToBottom();
+}
 
 /* ---- 会话工具（移植） ---- */
 function detectAgentType(s) {
@@ -247,6 +260,7 @@ function handleRealtimeMessage(msg) {
         renderSessionHeader(s);
         timeline.appendEvent(msg.event);
         scrollTimelineToBottom();
+        scrollNav.refresh();
       }
       updatePendingBanner();
       break;
@@ -421,6 +435,7 @@ function renderActiveSession(scrollBottom) {
     document.getElementById('filter-bar').style.display = 'none';
     document.getElementById('timeline').style.display = 'none';
     $emptyState.style.display = 'flex';
+    scrollNav.setVisible(false);
     return;
   }
 
@@ -428,6 +443,7 @@ function renderActiveSession(scrollBottom) {
   $sessionHeader.style.display = 'flex';
   document.getElementById('filter-bar').style.display = 'flex';
   document.getElementById('timeline').style.display = 'flex';
+  scrollNav.setVisible(true);
 
   renderSessionHeader(s);
 
@@ -465,11 +481,27 @@ function renderSessionHeader(s) {
   if (delBtn) delBtn.addEventListener('click', () => deleteSession(s.session_id));
 }
 
+// 追底滚动: 逐帧把时间线钉在底部，直到内容高度稳定且已贴底。
+// 新事件落地后内容仍可能被异步撑高（Shiki 高亮替换纯文本、Post→Pre 并行
+// 重建行、折叠组重建），单次 rAF 滚动会停在半空 —— 这里持续追底，
+// 保证"有消息必到页脚"（即使消息被折叠进既有组/行）。
+let settleRaf = 0;
+let settleLastHeight = -1;
 function scrollTimelineToBottom() {
-  requestAnimationFrame(() => {
-    const $timeline = document.getElementById('timeline');
-    $timeline.scrollTop = $timeline.scrollHeight;
-  });
+  const el = document.getElementById('timeline');
+  if (!el) return;
+  if (settleRaf) cancelAnimationFrame(settleRaf);
+  settleLastHeight = -1;
+  const tick = () => {
+    settleRaf = 0;
+    if (el._navDragging) return; // 导航条拖拽定位期间不抢滚动
+    el.scrollTop = el.scrollHeight;
+    const h = el.scrollHeight;
+    if (h === settleLastHeight && el.scrollTop + el.clientHeight >= h - 2) return;
+    settleLastHeight = h;
+    settleRaf = requestAnimationFrame(tick);
+  };
+  settleRaf = requestAnimationFrame(tick);
 }
 
 // 平滑秒级 tick（移植: 变灰过渡、卡片倒计时，不触碰交互表单）

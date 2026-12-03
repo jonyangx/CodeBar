@@ -220,6 +220,18 @@ html, body { height: 100%; background: var(--bg); color: var(--text); font-famil
 .tl-group-body { display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; border-top: 1px solid var(--border); }
 .tl-group-body[hidden] { display: none; }
 
+/* ===== 悬浮导航条: 置顶/回底、提问锚点、拖拽定位 ===== */
+.scroll-nav { position: absolute; right: 14px; top: 50%; transform: translateY(-50%); z-index: 30; display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 9px 7px; border-radius: 13px; background: rgba(13, 19, 32, 0.78); border: 1px solid var(--border-strong); box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35); backdrop-filter: blur(8px); }
+.scroll-nav[hidden] { display: none; }
+.scroll-nav.no-scroll { display: none; }
+.sn-btn { width: 30px; height: 30px; border-radius: 9px; border: 1px solid transparent; background: transparent; color: var(--text-muted); cursor: pointer; display: grid; place-items: center; transition: color 0.15s, background 0.15s, border-color 0.15s, transform 0.08s; }
+.sn-btn:hover { color: var(--text); background: rgba(148, 163, 184, 0.14); border-color: var(--border); }
+.sn-btn:active { transform: scale(0.94); }
+.sn-track { width: 6px; height: clamp(70px, 16vh, 170px); border-radius: 999px; background: rgba(148, 163, 184, 0.18); position: relative; cursor: pointer; touch-action: none; flex-shrink: 0; }
+.sn-thumb { position: absolute; left: -2px; right: -2px; top: 0; height: 24px; border-radius: 999px; background: linear-gradient(180deg, #3b82f6, #06b6d4); cursor: grab; box-shadow: 0 1px 6px rgba(59, 130, 246, 0.4); }
+.sn-thumb:active { cursor: grabbing; }
+
+
 /* ===== FR-2 事件卡抽屉 ===== */
 .drawer-overlay { position: absolute; inset: 0; background: rgba(5, 8, 14, 0.55); opacity: 0; pointer-events: none; transition: opacity 0.2s; z-index: 40; }
 .drawer-overlay.show { opacity: 1; pointer-events: auto; }
