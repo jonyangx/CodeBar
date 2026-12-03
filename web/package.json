@@ -1,0 +1,23 @@
+{
+  "name": "codebar-web",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Codebar web UI source (Vite). Build output is embedded into the Rust binary.",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "test": "vitest run",
+    "test:watch": "vitest"
+  },
+  "dependencies": {
+    "dompurify": "^3.2.4",
+    "marked": "^16.2.0",
+    "shiki": "^3.7.0"
+  },
+  "devDependencies": {
+    "vite": "^7.1.0",
+    "vite-plugin-singlefile": "^2.3.0",
+    "vitest": "^3.2.0"
+  }
+}

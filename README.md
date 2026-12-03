@@ -8,7 +8,7 @@
 
 - **轻量单二进制部署**：纯 Rust + Axum 实现，前端静态页面内嵌在可执行文件中，零外部运行时依赖，适合直接部署到 Linux 服务器或本地开发机。
 - **兼容 Claude CLI / Pi Agent CLI Hook 协议**：协议参考 `cc-island` (`hook_handler.rs`) 与 Claude Code Hooks 规范，兼容 `SessionStart`、`UserPromptSubmit`、`PreToolUse`、`PostToolUse`、`PostToolUseFailure`、`PermissionRequest`、`Elicitation`、`Notification`、`SubagentStart/Stop`、`PreCompact/PostCompact`、`Stop`、`SessionEnd` 及自定义事件。
-- **分 Session 实时气泡展示**：通过 SSE（Server-Sent Events）实时推送，按 Session 展示所有处理事件气泡，支持查看格式化摘要与完整原始 JSON。
+- **分 Session 实时事件流（三层呈现）**：通过 SSE（Server-Sent Events）实时推送，按 Session 以结构化时间线展示事件（时间 · 色标 · tool · 摘要 · 状态徽标），连续同类事件自动折叠，支持组合过滤器（只看 deny/block、tool 名称、路径/命令关键词、时间范围）；点击任意一行打开事件卡——决策区置顶（allow/deny/ask + 原因）、按 tool 类型定制主体（Bash 命令高亮、Edit 行级 diff、Grep 命中列表、mcp 参数表）、超长 `tool_response` 默认折叠并可一键复制原始 JSON / 等价 jq 命令、Markdown 内容按排版渲染（可切换原文）。
 - **长连接交互确认卡片**：
   - 当收到 `AskUserQuestion`（通过 `PermissionRequest` / `Elicitation` / `AskUserQuestion` 事件）、普通 `PermissionRequest` 权限请求或 `Notification(type="ask")` 等需要用户确认的事件时，HTTP 请求进入挂起等待状态（默认 **5 分钟 / 300 秒**，可通过参数配置为任意分钟级别）。
   - 浏览器页面以高亮交互卡片渲染选项（支持单选、多选、自定义输入、允许/拒绝及倒计时），用户确认后服务端立即唤醒并完成 HTTP 响应，CLI 无缝继续后续处理流程。
@@ -32,8 +32,12 @@ codebar/
 │   ├── protocol.rs    # HookInput / HookOutput / AskUserQuestion / Permission 协议定义
 │   ├── state.rs       # Session 状态管理、阻塞等待队列、SSE 广播、定时清理器
 │   └── server.rs      # Axum HTTP 路由与 SSE 接口
+├── web/                 # Web UI 源码（Vite + vanilla JS 模块，构建产物内嵌二进制）
+│   ├── index.html       # 页面骨架
+│   ├── vite.config.js   # 构建配置（single-file 输出到 static/dist）+ Vitest 配置
+│   └── src/             # 渲染管线 / 时间线 / 事件卡 / tool 定向渲染器 / 单元测试
 ├── static/
-│   └── index.html     # 内嵌 Web 控制台页面（气泡时间线 + 交互确认卡片）
+│   └── dist/            # Vite 构建产物（gitignore，由 build.sh 生成，Release 内嵌）
 ├── config/
 │   ├── claude-hooks.json        # Claude Code CLI Hooks 完整配置模板
 │   ├── pi-hooks.json            # Pi Agent CLI Hooks 完整配置模板
@@ -60,19 +64,27 @@ codebar/
 ### 环境要求
 
 - Rust 工具链（`rustc` / `cargo`，建议 1.75+）
+- Node.js（仅构建期需要，建议 20+；用于构建前端产物，运行时零依赖）
 
 ### 本地编译（Linux / macOS）
 
 ```bash
-# 编译 Release 二进制，并自动复制到 ./bin/codebar
+# 编译 Release 二进制（自动先构建前端产物到 static/dist，再 cargo build），并复制到 ./bin/codebar
 ./scripts/build.sh
 ```
 
-或者直接使用 Cargo：
+> 注意：Release 构建在编译期内嵌 `static/dist/index.html`，因此直接运行
+> `cargo build --release` 前必须先执行 `cd web && npm install && npm run build`；
+> 推荐统一使用 `./scripts/build.sh`。Debug 构建（`cargo build`）从磁盘读取
+> `static/dist/`，前端改动后只需重新 `npm run build` 并刷新浏览器，无需重编译。
+
+### 前端开发与测试
 
 ```bash
-cargo build --release
-# 生成的二进制路径：target/release/codebar
+cd web
+npm install
+npm run build      # 产物输出到 ../static/dist/index.html（单文件内联 JS/CSS）
+npm test           # Vitest 单元测试（渲染管线 / diff / Markdown 检测 / 载荷预算等纯逻辑）
 ```
 
 ### Linux 静态二进制构建（可选）
@@ -414,5 +426,9 @@ curl -s --max-time 320 -X POST http://127.0.0.1:17527/hook \
 ## 运行测试
 
 ```bash
+# 前端单元测试（渲染管线、diff、Markdown 双条件检测、载荷预算、jq 命令生成）
+cd web && npm test
+
+# Rust 集成测试（协议解析、SSE、阻塞确认、优雅停机、Hook 仿真）
 cargo test
 ```
