@@ -226,3 +226,19 @@ describe('extractEventView (FR-4 管线①)', () => {
     expect(view.assistantMessage).toBeNull();
   });
 });
+
+describe('extractEventView P0 防线: 畸形事件安全穿透', () => {
+  it('null/undefined 事件不抛错，返回空视图', () => {
+    expect(() => extractEventView(null)).not.toThrow();
+    expect(() => extractEventView(undefined)).not.toThrow();
+    const v = extractEventView(null);
+    expect(v.kind).toBe('other');
+    expect(v.hookEvent).toBe('Event');
+    expect(v.raw).toEqual({});
+  });
+
+  it('非对象事件（数字/字符串）同样穿透', () => {
+    expect(() => extractEventView(42)).not.toThrow();
+    expect(() => extractEventView('boom')).not.toThrow();
+  });
+});

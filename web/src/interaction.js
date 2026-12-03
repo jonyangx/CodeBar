@@ -12,14 +12,16 @@ export function buildInteractionCard(ev, { serverNow }) {
   const el = document.createElement('div');
   el.className = `confirm-card ${card.status}`;
 
-  const remainSecs = Math.max(0, Math.ceil((card.expires_at - serverNow()) / 1000));
+  // P0: 畸形/缺失 expires_at 收敛为数字（NaN 倒计时 + 属性注入双防）
+  const expiresAt = Number(card.expires_at) || 0;
+  const remainSecs = expiresAt > 0 ? Math.max(0, Math.ceil((expiresAt - serverNow()) / 1000)) : 0;
   const titleText = isAsk
     ? (ev.tool_name === 'AskUserQuestion' ? 'AskUserQuestion · 需要用户回答' : `${ev.hook_event_name} · 需要用户确认`)
     : `PermissionRequest · 权限审批 (${card.permission ? card.permission.tool_name : (ev.tool_name || 'Tool')})`;
 
   let statusBadge = '';
   if (isPending) {
-    statusBadge = `<span class="card-countdown" data-timer-card="${escapeHtml(card.id)}" data-expires-at="${card.expires_at}">等待确认 · 剩余 ${formatDuration(remainSecs)}</span>`;
+    statusBadge = `<span class="card-countdown" data-timer-card="${escapeHtml(card.id)}" data-expires-at="${expiresAt}">等待确认 · 剩余 ${formatDuration(remainSecs)}</span>`;
   } else if (card.status === 'resolved') {
     statusBadge = `<span class="badge" style="background:var(--emerald-soft);color:#6ee7b7;">已确认</span>`;
   } else if (card.status === 'timeout') {
@@ -43,7 +45,8 @@ export function buildInteractionCard(ev, { serverNow }) {
 
   let bodyHtml = '';
   if (isAsk) {
-    const qs = card.questions || [];
+    // P0: questions/options 必须是数组 —— 畸形形状曾把整条时间线渲染炸掉
+    const qs = Array.isArray(card.questions) ? card.questions : [];
     if (qs.length === 0) {
       bodyHtml = `
         <div class="question-block">
@@ -55,15 +58,19 @@ export function buildInteractionCard(ev, { serverNow }) {
       bodyHtml = qs.map((q, qi) => {
         const inputType = q.multi_select ? 'checkbox' : 'radio';
         const inputName = `q_${card.id}_${qi}`;
-        const optionsHtml = (q.options || []).map((opt) => `
+        const options = Array.isArray(q.options) ? q.options : [];
+        const optionsHtml = options.map((opt) => {
+          const o = opt && typeof opt === 'object' ? opt : { label: opt == null ? '' : String(opt) };
+          return `
           <label class="option-item">
-            <input type="${inputType}" name="${escapeHtml(inputName)}" value="${escapeHtml(opt.label)}" ${!isPending ? 'disabled' : ''} data-q-index="${qi}" />
+            <input type="${inputType}" name="${escapeHtml(inputName)}" value="${escapeHtml(o.label)}" ${!isPending ? 'disabled' : ''} data-q-index="${qi}" />
             <div>
-              <div class="option-label">${escapeHtml(opt.label)}</div>
-              ${opt.description ? `<div class="option-desc">${escapeHtml(opt.description)}</div>` : ''}
+              <div class="option-label">${escapeHtml(o.label)}</div>
+              ${o.description ? `<div class="option-desc">${escapeHtml(o.description)}</div>` : ''}
             </div>
           </label>
-        `).join('');
+        `;
+        }).join('');
 
         return `
           <div class="question-block">
@@ -167,7 +174,7 @@ export function buildInteractionCard(ev, { serverNow }) {
 
     if (isAsk) {
       el.querySelector('[data-action="submit-ask"]').addEventListener('click', () => {
-        const qs = card.questions || [];
+        const qs = Array.isArray(card.questions) ? card.questions : [];
         if (qs.length === 0) {
           const txt = (el.querySelector('[data-custom-input="0"]')?.value || '').trim();
           submitResponse({ decision: 'allow', answer: txt || '确认', answers: [[txt || '确认']] });
@@ -187,7 +194,8 @@ export function buildInteractionCard(ev, { serverNow }) {
           return checked;
         });
 
-        const missingIdx = answers.findIndex((a, idx) => a.length === 0 && (qs[idx].options || []).length > 0);
+        const missingIdx = answers.findIndex((a, idx) =>
+          a.length === 0 && (Array.isArray(qs[idx].options) ? qs[idx].options : []).length > 0);
         if (missingIdx !== -1) {
           alert(`请先为第 ${missingIdx + 1} 个问题选择选项或输入自定义回答`);
           return;

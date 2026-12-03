@@ -42,6 +42,18 @@ const $drawer = document.getElementById('drawer');
 const FS_MAX_ICON = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3H5a2 2 0 0 0-2 2v3"/><path d="M21 8V5a2 2 0 0 0-2-2h-3"/><path d="M3 16v3a2 2 0 0 0 2 2h3"/><path d="M16 21h3a2 2 0 0 0 2-2v-3"/></svg>';
 const FS_MIN_ICON = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3v3a2 2 0 0 1-2 2H3"/><path d="M21 8h-3a2 2 0 0 1-2-2V3"/><path d="M3 16h3a2 2 0 0 1 2 2v3"/><path d="M16 21v-3a2 2 0 0 1 2-2h3"/></svg>';
 
+/* ---- P0 全局异常网: 任何漏网脚本异常/未处理 Promise 拒绝不再静默 ---- */
+let pageErrorMarked = false;
+function markPageError(reason) {
+  console.error('[page] 未捕获异常:', reason);
+  if (pageErrorMarked) return;
+  pageErrorMarked = true;
+  $connDot.className = 'dot err';
+  $connText.textContent = '页面发生脚本异常，部分渲染可能受影响';
+}
+window.addEventListener('error', (e) => markPageError(e.error || e.message));
+window.addEventListener('unhandledrejection', (e) => markPageError(e.reason));
+
 function serverNow() {
   return Date.now() + state.clockOffsetMs;
 }
@@ -230,6 +242,8 @@ function connectSSE() {
 function handleRealtimeMessage(msg) {
   switch (msg.type) {
     case 'session_updated': {
+      // P0: 畸形消息（缺 session）直接丢弃，防 phantom 会话
+      if (!msg.session || msg.session.session_id == null) return;
       const s = msg.session;
       state.sessions.set(s.session_id, s);
       if (!state.selectedId) state.selectedId = s.session_id;
@@ -241,6 +255,8 @@ function handleRealtimeMessage(msg) {
     case 'event_added': {
       const s = state.sessions.get(msg.session_id);
       if (!s) { fetchInitialSnapshot(); return; }
+      // P0: 缺 event 的畸形消息丢弃（下游 extractEventView 会炸）
+      if (!msg.event || typeof msg.event !== 'object') return;
       s.events.push(msg.event);
       // 与服务端 FIFO 对齐：客户端 events 数组同样封顶，防长时间会话内存无界增长
       if (state.maxEventsPerSession > 0 && s.events.length > state.maxEventsPerSession) {
@@ -268,6 +284,7 @@ function handleRealtimeMessage(msg) {
     case 'interaction_updated': {
       const s = state.sessions.get(msg.session_id);
       if (!s) return;
+      if (!msg.interaction || typeof msg.interaction !== 'object') return;
       s.status = msg.session_status;
       s.last_event_at = msg.last_event_at;
       const ev = s.events.find((e) => e.id === msg.event_id);

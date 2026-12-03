@@ -31,7 +31,7 @@ function fallbackSection(view) {
   const keys = Object.keys(rest);
   const wrap = h('details', 'raw-json fallback-section');
   const summary = h('summary');
-  summary.textContent = keys > 0 ? `原始 JSON（${keys} 个未结构化字段）` : '原始 JSON';
+  summary.textContent = keys.length > 0 ? `原始 JSON（${keys.length} 个未结构化字段）` : '原始 JSON';
   wrap.appendChild(summary);
   wrap.appendChild(renderJsonTree(view.raw));
   return wrap;
@@ -177,12 +177,40 @@ export function createDrawer({ overlayEl, drawerEl }) {
 
   function open(view) {
     drawerEl.innerHTML = '';
-    const { wrap, closeBtn } = buildEventCardContent(view);
-    drawerEl.appendChild(wrap);
-    closeBtn.addEventListener('click', close);
+    try {
+      const { wrap, closeBtn } = buildEventCardContent(view);
+      drawerEl.appendChild(wrap);
+      closeBtn.addEventListener('click', close);
+    } catch (err) {
+      // P0: 载荷畸形炸掉事件卡时降级为原始 JSON，抽屉仍可打开/关闭
+      console.error('[card] 事件卡渲染失败，已降级:', err);
+      renderFallbackCard(err, view);
+    }
     drawerEl.classList.add('open');
     overlayEl.classList.add('show');
     onClose = null;
+  }
+
+  function renderFallbackCard(err, view) {
+    const wrap = h('div', 'evcard');
+    const head = h('div', 'evcard-head');
+    head.appendChild(textEl('span', 'evcard-event', '⚠ 事件卡渲染失败'));
+    const closeBtn = textEl('button', 'evcard-close', '✕');
+    head.appendChild(closeBtn);
+    wrap.appendChild(head);
+    const box = h('div', 'decision-block d-deny');
+    box.appendChild(textEl('div', 'decision-verdict', '载荷畸形导致结构化渲染失败，已降级为原始 JSON'));
+    box.appendChild(textEl('div', 'decision-reason', String((err && err.message) || err)));
+    wrap.appendChild(box);
+    const pre = h('pre', 'code-pre');
+    try {
+      pre.textContent = JSON.stringify(view?.raw ?? {}, null, 2);
+    } catch {
+      pre.textContent = '[对象无法序列化]';
+    }
+    wrap.appendChild(pre);
+    drawerEl.appendChild(wrap);
+    closeBtn.addEventListener('click', close);
   }
 
   return { open, close };

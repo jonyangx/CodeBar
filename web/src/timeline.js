@@ -5,7 +5,7 @@ import { extractEventView } from './pipeline.js';
 import { eventColor, statusBadge } from './colors.js';
 import { groupEvents, applyFilters, pairToolEvents, POST_PAIR_EVENTS } from './timeline-model.js';
 import { buildInteractionCard } from './interaction.js';
-import { escapeHtml, formatTime } from './util.js';
+import { escapeHtml, formatTime, capText } from './util.js';
 import { h, textEl } from './ui.js';
 
 const TIME_RANGES = [
@@ -69,6 +69,19 @@ export function createTimeline({ container, filterBar, serverNow, onSelectEvent,
   }
 
   // ---- 行构建 ----
+  // P0 防线: 单行构建失败（畸形 interaction/载荷）不拖垮整个时间线渲染，
+  // 用一行错误占位替代，其余行照常呈现。
+  function safeBuild(build, ...args) {
+    try {
+      return build(...args);
+    } catch (err) {
+      console.error('[timeline] 单行渲染失败，已降级:', err);
+      const row = h('div', 'tl-row c-deny');
+      row.textContent = '⚠ 单条事件渲染失败，已跳过（详情见控制台）';
+      return row;
+    }
+  }
+
   function buildRow(view, ev) {
     const row = h('div', 'tl-row');
     row.setAttribute('data-event-id', view.id);
@@ -100,7 +113,7 @@ export function createTimeline({ container, filterBar, serverNow, onSelectEvent,
           <div class="bubble-tags"><span class="ev-tag user">${escapeHtml(view.hookEvent)}</span></div>
           <span class="bubble-time">${formatTime(view.timestamp)}</span>
         </div>
-        <div class="bubble-summary">${escapeHtml(view.summary || String(view.raw?.prompt ?? ''))}</div>
+        <div class="bubble-summary">${escapeHtml(capText(view.summary || String(view.raw?.prompt ?? '')))}</div>
       </div>`;
     return row;
   }
@@ -113,7 +126,7 @@ export function createTimeline({ container, filterBar, serverNow, onSelectEvent,
       <div class="bubble">
         <span class="tl-marker ${color.cls}" style="margin-right:8px;">${color.marker}</span>
         <span class="ev-tag" style="margin-right:8px;">${escapeHtml(view.hookEvent)}</span>
-        <span>${escapeHtml(view.summary || '')}</span>
+        <span>${escapeHtml(capText(view.summary || '', 2000))}</span>
         <span class="bubble-time" style="margin-left:10px;">${formatTime(view.timestamp)}</span>
       </div>`;
     return row;
@@ -134,7 +147,7 @@ export function createTimeline({ container, filterBar, serverNow, onSelectEvent,
           <div class="bubble-tags"><span class="ev-tag assistant">${tag}</span></div>
           <span class="bubble-time">${formatTime(view.timestamp)}</span>
         </div>
-        <div class="bubble-summary">${escapeHtml(view.assistantMessage || view.summary || '')}</div>
+        <div class="bubble-summary">${escapeHtml(capText(view.assistantMessage || view.summary || ''))}</div>
       </div>`;
     row.addEventListener('click', () => onSelectEvent(view));
     return row;
@@ -186,28 +199,36 @@ export function createTimeline({ container, filterBar, serverNow, onSelectEvent,
 
   // ---- 渲染 ----
   function render() {
-    const list = filtered();
-    container.innerHTML = '';
-    segments = groupEvents(list);
-    // id -> record 一次建表，避免逐行 records.find 的 O(n²)
-    const byId = new Map(records.map((r) => [r.id, r]));
-    for (const seg of segments) {
-      if (seg.type === 'group') {
-        container.appendChild(buildGroup(seg, byId));
-      } else {
-        const ev = byId.get(seg.view.id);
-        if (ev) container.appendChild(buildNode(seg.view, ev));
+    try {
+      const list = filtered();
+      container.innerHTML = '';
+      segments = groupEvents(list);
+      // id -> record 一次建表，避免逐行 records.find 的 O(n²)
+      const byId = new Map(records.map((r) => [r.id, r]));
+      for (const seg of segments) {
+        if (seg.type === 'group') {
+          container.appendChild(safeBuild(buildGroup, seg, byId));
+        } else {
+          const ev = byId.get(seg.view.id);
+          if (ev) container.appendChild(safeBuild(buildNode, seg.view, ev));
+        }
       }
+      if (list.length === 0) {
+        container.appendChild(textEl('div', 'tl-empty', records.length === 0 ? '暂无事件' : '当前过滤器无匹配事件'));
+      }
+      updateCount(list.length);
+    } catch (err) {
+      // P0 最后一道防线: 整体渲染异常时降级为错误空态，不留半空白 DOM
+      console.error('[timeline] 渲染异常，已降级为空态:', err);
+      container.innerHTML = '';
+      container.appendChild(textEl('div', 'tl-empty', '⚠ 时间线渲染异常，本次渲染已中止（详情见控制台）'));
     }
-    if (list.length === 0) {
-      container.appendChild(textEl('div', 'tl-empty', records.length === 0 ? '暂无事件' : '当前过滤器无匹配事件'));
-    }
-    updateCount(list.length);
     if (onRender) onRender();
   }
 
   // ---- 增量更新（保持待确认卡片输入状态不被整体重绘破坏） ----
   function appendEvent(ev) {
+    if (!ev || typeof ev !== 'object') return; // P0: 畸形 SSE 事件静默丢弃
     records.push(ev);
     const rawView = extractEventView(ev);
 
@@ -242,7 +263,7 @@ export function createTimeline({ container, filterBar, serverNow, onSelectEvent,
         if (groupEl) {
           groupEl.querySelector('.tl-group-label').textContent = `${view.toolName || view.hookEvent} × ${last.count}`;
           if (expandedGroups.has(key)) {
-            groupEl.querySelector('.tl-group-body').appendChild(buildRow(view, ev));
+            groupEl.querySelector('.tl-group-body').appendChild(safeBuild(buildRow, view, ev));
           }
         }
       } else if (last.count >= 3) {
@@ -252,12 +273,12 @@ export function createTimeline({ container, filterBar, serverNow, onSelectEvent,
         }
         last.type = 'group';
         const byId = new Map(records.map((r) => [r.id, r]));
-        const el = buildGroup(last, byId);
+        const el = safeBuild(buildGroup, last, byId);
         el.setAttribute('data-group-key', key);
         container.appendChild(el);
         if (!expandedGroups.has(key)) expandedGroups.delete(key);
       } else {
-        container.appendChild(buildRow(view, ev));
+        container.appendChild(safeBuild(buildRow, view, ev));
       }
       return;
     }
@@ -267,11 +288,11 @@ export function createTimeline({ container, filterBar, serverNow, onSelectEvent,
       : { type: 'single', view };
     segments.push(seg);
     if (groupable) {
-      const el = buildRow(view, ev);
+      const el = safeBuild(buildRow, view, ev);
       el.setAttribute('data-group-key-run', key);
       container.appendChild(el);
     } else {
-      container.appendChild(buildNode(view, ev));
+      container.appendChild(safeBuild(buildNode, view, ev));
     }
   }
 
@@ -281,7 +302,7 @@ export function createTimeline({ container, filterBar, serverNow, onSelectEvent,
     // 用配对后的完整视图重绘（FR-1.6: Post 回填后 Pre 行需呈现完成/错误状态）
     const paired = pairToolEvents(records.map((r) => extractEventView(r)));
     const view = paired.find((v) => v.id === ev.id) || extractEventView(ev);
-    const next = buildNode(view, ev);
+    const next = safeBuild(buildNode, view, ev);
     old.replaceWith(next);
     // interaction / 配对状态变化影响徽标，轻量刷新计数
     updateCount();

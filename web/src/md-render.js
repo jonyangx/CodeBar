@@ -9,10 +9,20 @@ import { looksLikeMarkdown } from './markdown.js';
 
 marked.setOptions({ breaks: true, gfm: true });
 
-/** Markdown → 净化 HTML（XSS 净化强制，FR-3.5） */
+// P0: 超大文本同步执行 marked.parse + DOMPurify 会冻结主线程，超限只渲染预览
+const MAX_MD_RENDER_CHARS = 262_144; // 256KB
+
+/** Markdown → 净化 HTML（XSS 净化强制，FR-3.5；解析异常降级为原文 pre，P0） */
 export function renderMarkdownHtml(text) {
-  const rawHtml = marked.parse(text);
-  return DOMPurify.sanitize(rawHtml, { USE_PROFILES: { html: true } });
+  try {
+    const rawHtml = marked.parse(text);
+    return DOMPurify.sanitize(rawHtml, { USE_PROFILES: { html: true } });
+  } catch (err) {
+    console.error('[md] Markdown 解析失败，降级为原文:', err);
+    const pre = document.createElement('pre');
+    pre.textContent = String(text ?? '');
+    return pre.outerHTML;
+  }
 }
 
 /**
@@ -21,7 +31,9 @@ export function renderMarkdownHtml(text) {
  * @param {{defaultMarkdown?: boolean}} opts
  */
 export function markdownToggleBlock(text, { defaultMarkdown } = {}) {
-  const useMd = defaultMarkdown ?? looksLikeMarkdown(text);
+  const str = typeof text === 'string' ? text : String(text ?? '');
+  const overLimit = str.length > MAX_MD_RENDER_CHARS;
+  const useMd = !overLimit && (defaultMarkdown ?? looksLikeMarkdown(str));
   const wrap = h('div', 'md-block');
 
   const toggle = h('div', 'toggle-seg');
@@ -38,7 +50,12 @@ export function markdownToggleBlock(text, { defaultMarkdown } = {}) {
     btnMd.classList.toggle('seg-active', md);
     btnRaw.classList.toggle('seg-active', !md);
     if (md) {
-      body.innerHTML = renderMarkdownHtml(text);
+      if (overLimit) {
+        body.innerHTML = `<div class="payload-note">⚠ 内容过大（${str.length} 字符），仅渲染前 ${MAX_MD_RENDER_CHARS} 字符</div>` +
+          renderMarkdownHtml(str.slice(0, MAX_MD_RENDER_CHARS));
+      } else {
+        body.innerHTML = renderMarkdownHtml(str);
+      }
       // 围栏代码块走 Shiki 高亮（FR-3.5）
       body.querySelectorAll('pre code').forEach((codeEl) => {
         const cls = String(codeEl.className || '');
@@ -47,8 +64,13 @@ export function markdownToggleBlock(text, { defaultMarkdown } = {}) {
       });
       body.hidden = false;
       rawBody.hidden = true;
+    } else if (overLimit) {
+      // 超限原文不做 Shiki 高亮（highlight.js 内部同样有封顶，这里直接置文本）
+      rawCode.textContent = str;
+      rawBody.hidden = false;
+      body.hidden = true;
     } else {
-      highlightInto(rawCode, text, 'markdown');
+      highlightInto(rawCode, str, 'markdown');
       rawBody.hidden = false;
       body.hidden = true;
     }

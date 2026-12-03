@@ -2,6 +2,7 @@
 
 import { h, textEl, kvRow, codeBlock } from '../ui.js';
 import { budgetInfo } from '../payload.js';
+import { capText } from '../util.js';
 
 export function renderRead(view) {
   const input = view.raw?.tool_input || {};
@@ -35,7 +36,7 @@ export function renderGrep(view) {
     const lines = info.oversized ? text.split('\n').slice(0, 50) : text.split('\n');
     for (const line of lines) {
       const item = h('div', 'grep-hit');
-      item.textContent = line;
+      item.textContent = capText(line, 1000);
       list.appendChild(item);
     }
     if (info.oversized) list.appendChild(textEl('div', 'grep-more', `… 其余命中请在下方响应载荷区展开`));

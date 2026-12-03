@@ -12,8 +12,18 @@ export function escapeHtml(str) {
 
 export function formatTime(ms) {
   const d = new Date(ms);
+  if (Number.isNaN(d.getTime())) return '--:--:--.---';
   const pad = (n, l = 2) => String(n).padStart(l, '0');
   return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}.${pad(d.getMilliseconds(), 3)}`;
+}
+
+/**
+ * 超长文本截断（DOM 炸弹防护，P0）:
+ * 单个 DOM 节点文本封顶，防止畸形巨型载荷把渲染/布局拖死。
+ */
+export function capText(str, max = 20000) {
+  const s = String(str ?? '');
+  return s.length > max ? `${s.slice(0, max)}\n…[已截断，共 ${s.length} 字符]` : s;
 }
 
 export function formatDuration(secs) {

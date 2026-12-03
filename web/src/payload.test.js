@@ -79,3 +79,12 @@ describe('isContentArray (FR-3.4 / AC-4)', () => {
     expect(isContentArray(null)).toBe(false);
   });
 });
+
+describe('budgetInfo P0 防线: 序列化失败不抛错', () => {
+  it('循环引用对象返回占位文本而非抛 RangeError/TypeError', () => {
+    const a = {};
+    a.self = a;
+    expect(() => budgetInfo(a)).not.toThrow();
+    expect(budgetInfo(a).text).toBe('[对象过大或无法序列化]');
+  });
+});

@@ -1,6 +1,6 @@
 [package]
 name = "codebar"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 description = "Lightweight Rust web server for monitoring and interacting with Claude CLI / Pi Agent CLI hooks"
 license = "MIT"

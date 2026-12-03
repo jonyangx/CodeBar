@@ -4,7 +4,13 @@ export const DEFAULT_BYTE_THRESHOLD = 2048;
 export const DEFAULT_LINE_THRESHOLD = 50;
 
 function payloadString(value) {
-  return typeof value === 'string' ? value : JSON.stringify(value, null, 2);
+  if (typeof value === 'string') return value;
+  try {
+    return JSON.stringify(value, null, 2);
+  } catch {
+    // 超出 V8 字符串上限/循环结构等：返回占位而非抛错（P0 点击崩溃防护）
+    return '[对象过大或无法序列化]';
+  }
 }
 
 /**
@@ -26,7 +32,12 @@ export function budgetInfo(value, { byteThreshold = DEFAULT_BYTE_THRESHOLD, line
  * JSON 中的单引号按 POSIX '\'' 方式转义。
  */
 export function buildJqCommand(value, path = '.tool_response') {
-  const json = typeof value === 'string' ? value : JSON.stringify(value);
+  let json;
+  try {
+    json = typeof value === 'string' ? value : JSON.stringify(value);
+  } catch {
+    json = 'null';
+  }
   const escaped = json.replace(/'/g, `'\\''`);
   return `echo '${escaped}' | jq '${path}'`;
 }

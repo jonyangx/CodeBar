@@ -1,7 +1,7 @@
 {
   "name": "codebar-web",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.2.0",
   "type": "module",
   "description": "Codebar web UI source (Vite). Build output is embedded into the Rust binary.",
   "scripts": {

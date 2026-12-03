@@ -37,6 +37,10 @@ function mapLang(lang) {
 
 const SUPPORTED = new Set(['bash', 'json', 'diff', 'markdown']);
 
+// P0: Shiki codeToHtml 是同步 CPU 密集操作，超大文本直接跳过高亮保持纯文本，
+// 防止"展开全文"巨型载荷时主线程冻结数秒。
+const MAX_HIGHLIGHT_CHARS = 512_000;
+
 /**
  * 填充代码块: 先以纯文本立即可读，Shiki 就绪后替换为高亮 HTML。
  */
@@ -44,6 +48,7 @@ export function highlightInto(codeEl, code, lang) {
   codeEl.textContent = code;
   const mapped = mapLang(lang);
   if (!SUPPORTED.has(mapped)) return;
+  if (code.length > MAX_HIGHLIGHT_CHARS) return; // 超大文本: 保持纯文本降级
   ensureHighlighter()
     .then((hl) => {
       try {

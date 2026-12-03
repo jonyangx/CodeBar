@@ -6,42 +6,62 @@ import { isMarkdownFieldValue, looksLikeMarkdown } from './markdown.js';
 import { markdownToggleBlock } from './md-render.js';
 import { renderJsonTree } from './jsonTree.js';
 import { h, textEl, kvRow, codeBlock } from './ui.js';
-import { fmtBytes, copyText } from './util.js';
+import { fmtBytes, copyText, capText } from './util.js';
 
 function copyButton(label, getText) {
   const btn = textEl('button', 'btn btn-ghost copy-btn', label);
   btn.addEventListener('click', async () => {
-    await copyText(getText());
-    const old = btn.textContent;
+    let text;
+    try {
+      text = getText();
+    } catch (err) {
+      // P0: 巨型载荷 JSON.stringify 可抛 RangeError，点击不崩、给出提示
+      console.error('[payload] 复制内容生成失败:', err);
+      btn.textContent = '✗ 内容过大，无法复制';
+      setTimeout(() => { btn.textContent = label; }, 1500);
+      return;
+    }
+    await copyText(text);
     btn.textContent = '✓ 已复制';
-    setTimeout(() => { btn.textContent = old; }, 1200);
+    setTimeout(() => { btn.textContent = label; }, 1200);
   });
   return btn;
 }
 
-/** FR-3.4: content 数组 → 消息气泡 */
+/** FR-3.4: content 数组 → 消息气泡（P0: 项数/单条文本/图片数量三重封顶，防 DOM 炸弹） */
+const MAX_BUBBLE_ITEMS = 30;
+const MAX_BUBBLE_IMAGES = 8;
+
 function contentBubbles(arr) {
   const wrap = h('div', 'msg-bubbles');
-  for (const item of arr) {
+  const items = arr.slice(0, MAX_BUBBLE_ITEMS);
+  let images = 0;
+  for (const item of items) {
+    if (!item || typeof item !== 'object') continue;
     if (item.type === 'text') {
       const bubble = h('div', 'msg-bubble msg-text');
-      bubble.textContent = item.text;
+      bubble.textContent = capText(item.text);
       wrap.appendChild(bubble);
     } else if (item.type === 'image') {
       const bubble = h('div', 'msg-bubble msg-image');
-      bubble.textContent = '🖼 image';
       const src = item.source?.data && item.source?.media_type
         ? `data:${item.source.media_type};base64,${item.source.data}`
         : item.url || item.src;
-      if (src && typeof src === 'string' && src.length < 5_000_000) {
+      if (images < MAX_BUBBLE_IMAGES && src && typeof src === 'string' && src.length < 5_000_000) {
+        images++;
         const img = h('img', 'msg-img');
         img.src = src;
         img.alt = 'image';
         bubble.textContent = '';
         bubble.appendChild(img);
+      } else {
+        bubble.textContent = '🖼 image（过大或数量超限，未加载）';
       }
       wrap.appendChild(bubble);
     }
+  }
+  if (arr.length > items.length) {
+    wrap.appendChild(textEl('div', 'payload-note', `… 其余 ${arr.length - items.length} 项未展示，可在原始 JSON 兜底区查看`));
   }
   return wrap;
 }
@@ -83,9 +103,9 @@ export function renderPayloadSection(view) {
   const section = h('div', 'payload-section');
   section.appendChild(textEl('div', 'sec-title', '响应载荷'));
 
-  // FR-3.4 content 数组
+  // FR-3.4 content 数组 —— P0: 与字符串/对象分支一样纳入预算，超限默认折叠
   if (isContentArray(resp)) {
-    section.appendChild(contentBubbles(resp));
+    section.appendChild(valueWithBudget(contentBubbles(resp), budgetInfo(resp)));
     section.appendChild(textEl('div', 'payload-note', `content 数组 · ${resp.length} 项`));
     appendCopyRow(section, resp);
     return section;

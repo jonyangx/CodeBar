@@ -1,6 +1,6 @@
 // Codebar DOM 辅助: 轻量 element 构建器 + 通用小组件（FR-2 事件卡共用）。
 
-import { escapeHtml } from './util.js';
+import { escapeHtml, capText } from './util.js';
 import { highlightInto } from './highlight.js';
 
 export function h(tag, cls, html) {
@@ -50,7 +50,8 @@ export function diffView(diffResult, label) {
   for (const line of diffResult.lines) {
     const row = h('div', `diff-line d-${line.type}`);
     row.appendChild(textEl('span', 'diff-sign', line.type === 'add' ? '+' : line.type === 'del' ? '-' : ' '));
-    row.appendChild(textEl('span', 'diff-text', line.text));
+    // 单行封顶: 防止巨型单行（如压缩 JSON）把 diff DOM 撑爆
+    row.appendChild(textEl('span', 'diff-text', capText(line.text, 2000)));
     wrap.appendChild(row);
   }
   if (diffResult.truncated) {

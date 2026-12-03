@@ -115,21 +115,23 @@ function strField(...values) {
  * 未知事件/字段全部保留在 raw 中，由兜底区处理（NFR-5）。
  */
 export function extractEventView(ev) {
-  const raw = (ev && typeof ev.raw === 'object' && ev.raw) || {};
-  const { key, mcp } = parseToolKey(ev.tool_name || raw.tool_name);
+  // P0: 畸形 SSE 消息（缺 event/null）安全穿透为空视图，不抛 TypeError
+  const e = ev && typeof ev === 'object' ? ev : {};
+  const raw = (e.raw && typeof e.raw === 'object' && e.raw) || {};
+  const { key, mcp } = parseToolKey(e.tool_name || raw.tool_name);
   const decision = extractDecision(raw);
   const errorText = extractError(raw);
   const isError = Boolean(errorText) ||
-    String(ev.hook_event_name || '') === 'PostToolUseFailure';
-  const kind = eventKind(ev.hook_event_name, key);
+    String(e.hook_event_name || '') === 'PostToolUseFailure';
+  const kind = eventKind(e.hook_event_name, key);
   return {
-    id: ev.id,
-    hookEvent: ev.hook_event_name || 'Event',
-    toolName: ev.tool_name || null,
-    summary: ev.summary || '',
-    detail: ev.detail || null,
-    timestamp: ev.timestamp,
-    interaction: ev.interaction || null,
+    id: e.id,
+    hookEvent: e.hook_event_name || 'Event',
+    toolName: e.tool_name || null,
+    summary: e.summary || '',
+    detail: e.detail || null,
+    timestamp: e.timestamp,
+    interaction: e.interaction || null,
     kind,
     decision,
     isError,
@@ -137,9 +139,9 @@ export function extractEventView(ev) {
     toolKey: key,
     mcp,
     // 优先级 1: Pre/Post 配对键（服务端已提升；raw 为兼容回退）
-    toolUseId: strField(ev.tool_use_id, raw.tool_use_id, raw.toolCallId),
+    toolUseId: strField(e.tool_use_id, raw.tool_use_id, raw.toolCallId),
     // 优先级 2/3: 模型叙事文本（Stop 结论 / transcript 合成事件）
-    assistantMessage: strField(ev.assistant_message, raw.last_assistant_message),
+    assistantMessage: strField(e.assistant_message, raw.last_assistant_message),
     transcriptPath: typeof raw.transcript_path === 'string' ? raw.transcript_path : null,
     raw,
   };

@@ -1,6 +1,7 @@
 // Codebar FR-2.2 Task/Agent 与 WebFetch/WebSearch 渲染。
 
 import { h, textEl, kvRow, codeBlock } from '../ui.js';
+import { capText } from '../util.js';
 
 export function renderTask(view) {
   const input = view.raw?.tool_input || {};
@@ -15,7 +16,7 @@ export function renderTask(view) {
 
   // prompt 首段 + 按需展开全文
   if (prompt) {
-    const firstPara = String(prompt).split(/\n\s*\n/)[0];
+    const firstPara = capText(String(prompt).split(/\n\s*\n/)[0], 5000);
     const block = h('div', 'task-prompt');
     block.appendChild(textEl('div', 'code-label', 'Prompt'));
     const p = textEl('div', 'task-prompt-text', firstPara);
