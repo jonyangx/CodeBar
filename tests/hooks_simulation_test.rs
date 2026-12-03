@@ -1089,8 +1089,11 @@ async fn test_root_html_and_health_counters() {
     let html = index_res.text().await.unwrap();
     assert!(html.contains("<!DOCTYPE html>"));
     assert!(html.contains("Codebar · Agent Hook Console"));
-    assert!(html.contains("fetchInitialSnapshot"));
-    assert!(html.contains("connectSSE"));
+    // 构建链迁移（BRD-002）: 产物为 Vite 单文件（函数名已压缩），
+    // 断言改为产物中必然保留的稳定字面量: 数据流端点与时间线容器。
+    assert!(html.contains("/api/events"));
+    assert!(html.contains("/api/sessions"));
+    assert!(html.contains("id=\"timeline\""));
 
     // 2. Verify initial GET /health counters and config reflection
     let h0: Value = client

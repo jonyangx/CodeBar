@@ -1,0 +1,166 @@
+import { describe, it, expect } from 'vitest';
+// BRD-002 FR-4 统一渲染管线: ① 决策/状态提取 + tool 识别
+import { extractDecision, extractError, parseToolKey, extractEventView } from './pipeline.js';
+
+describe('extractDecision (FR-2.1 / FR-4①)', () => {
+  it('识别 decision: deny + reason', () => {
+    expect(extractDecision({ decision: 'deny', reason: 'Destructive command' })).toEqual({
+      verdict: 'deny',
+      reason: 'Destructive command',
+    });
+  });
+
+  it('识别 snake_case permission_decision', () => {
+    expect(extractDecision({ permission_decision: 'allow' })?.verdict).toBe('allow');
+  });
+
+  it('识别 camelCase permissionDecision', () => {
+    expect(extractDecision({ permissionDecision: 'ask' })?.verdict).toBe('ask');
+  });
+
+  it('识别嵌套 hookSpecificOutput.permissionDecision + Reason', () => {
+    const d = extractDecision({
+      hookSpecificOutput: { permissionDecision: 'deny', permissionDecisionReason: 'no' },
+    });
+    expect(d).toEqual({ verdict: 'deny', reason: 'no' });
+  });
+
+  it('block/blocked/rejected 归一化为 deny', () => {
+    expect(extractDecision({ decision: 'blocked' })?.verdict).toBe('deny');
+    expect(extractDecision({ decision: 'rejected' })?.verdict).toBe('deny');
+  });
+
+  it('approved/approval 归一化为 allow', () => {
+    expect(extractDecision({ decision: 'approved' })?.verdict).toBe('allow');
+  });
+
+  it('无决策字段 → null', () => {
+    expect(extractDecision({ tool_input: { command: 'ls' } })).toBeNull();
+  });
+
+  it('非决策语义的 reason 不产生 verdict', () => {
+    expect(extractDecision({ reason: 'just a note' })).toBeNull();
+  });
+});
+
+describe('extractError (FR-4.4)', () => {
+  it('error 字符串 → 返回文本', () => {
+    expect(extractError({ error: 'boom' })).toBe('boom');
+  });
+
+  it('isError: true → 返回标记文本', () => {
+    expect(extractError({ isError: true })).toBeTruthy();
+  });
+
+  it('is_error: true → 返回标记文本', () => {
+    expect(extractError({ is_error: true })).toBeTruthy();
+  });
+
+  it('无错误 → null', () => {
+    expect(extractError({ tool_response: { stdout: 'ok' } })).toBeNull();
+  });
+});
+
+describe('parseToolKey (FR-2.2 路由)', () => {
+  it('Bash → bash', () => {
+    expect(parseToolKey('Bash').key).toBe('bash');
+  });
+
+  it('Edit/Write/MultiEdit/NotebookEdit → edit', () => {
+    for (const t of ['Edit', 'Write', 'MultiEdit', 'NotebookEdit']) {
+      expect(parseToolKey(t).key).toBe('edit');
+    }
+  });
+
+  it('Read → read; Grep/Glob → grep', () => {
+    expect(parseToolKey('Read').key).toBe('read');
+    expect(parseToolKey('Grep').key).toBe('grep');
+    expect(parseToolKey('Glob').key).toBe('grep');
+  });
+
+  it('WebFetch/WebSearch → web', () => {
+    expect(parseToolKey('WebFetch').key).toBe('web');
+    expect(parseToolKey('WebSearch').key).toBe('web');
+  });
+
+  it('Task/Agent → task', () => {
+    expect(parseToolKey('Task').key).toBe('task');
+    expect(parseToolKey('Agent').key).toBe('task');
+  });
+
+  it('mcp__server__method → mcp + 拆解（FR-2.2）', () => {
+    const r = parseToolKey('mcp__github__list_issues');
+    expect(r.key).toBe('mcp');
+    expect(r.mcp).toEqual({ server: 'github', method: 'list_issues' });
+  });
+
+  it('未知 tool → null key', () => {
+    const r = parseToolKey('SomeCustomTool');
+    expect(r.key).toBeNull();
+    expect(r.mcp).toBeNull();
+  });
+
+  it('null/空 → null', () => {
+    expect(parseToolKey(null).key).toBeNull();
+    expect(parseToolKey('').key).toBeNull();
+  });
+});
+
+describe('extractEventView (FR-4 管线①)', () => {
+  it('tool 事件: kind/toolKey/decision/error 全量提取', () => {
+    const view = extractEventView({
+      id: 'e1',
+      hook_event_name: 'PreToolUse',
+      tool_name: 'Bash',
+      summary: 'rm -rf /tmp/build',
+      timestamp: 1700000000000,
+      raw: { decision: 'deny', reason: 'blocked' },
+    });
+    expect(view.kind).toBe('tool');
+    expect(view.toolKey).toBe('bash');
+    expect(view.decision.verdict).toBe('deny');
+    expect(view.isError).toBe(false);
+  });
+
+  it('UserPromptSubmit → prompt 类型', () => {
+    expect(extractEventView({ hook_event_name: 'UserPromptSubmit', raw: {} }).kind).toBe('prompt');
+    expect(extractEventView({ hook_event_name: 'input', raw: {} }).kind).toBe('prompt');
+  });
+
+  it('生命周期事件 → lifecycle 类型', () => {
+    for (const name of ['SessionStart', 'SessionEnd', 'Stop', 'PreCompact', 'turn_end']) {
+      expect(extractEventView({ hook_event_name: name, raw: {} }).kind).toBe('lifecycle');
+    }
+  });
+
+  it('Notification → notification 类型', () => {
+    expect(extractEventView({ hook_event_name: 'Notification', raw: {} }).kind).toBe('notification');
+  });
+
+  it('PermissionRequest → permission 类型', () => {
+    expect(extractEventView({ hook_event_name: 'PermissionRequest', raw: {} }).kind).toBe('permission');
+  });
+
+  it('PostToolUseFailure → isError 置真（FR-4.4）', () => {
+    const view = extractEventView({
+      hook_event_name: 'PostToolUseFailure',
+      tool_name: 'Bash',
+      raw: { error: 'exit 1' },
+    });
+    expect(view.isError).toBe(true);
+    expect(view.errorText).toBe('exit 1');
+  });
+
+  it('transcript_path 从 extra 透传（FR-2.4 / D4）', () => {
+    const view = extractEventView({
+      hook_event_name: 'PreToolUse',
+      raw: { transcript_path: '/tmp/t.jsonl' },
+    });
+    expect(view.transcriptPath).toBe('/tmp/t.jsonl');
+  });
+
+  it('未知事件不抛错且 kind=other（NFR-5）', () => {
+    const view = extractEventView({ hook_event_name: 'BrandNewEvent', raw: { whatever: 1 } });
+    expect(view.kind).toBe('other');
+  });
+});

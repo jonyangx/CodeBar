@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Codebar · Agent Hook Console</title>
+</head>
+<body>
+  <div class="app">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-logo">CB</div>
+        <span>Codebar</span>
+        <span class="brand-sub">Claude CLI / Pi Agent Hook 实时监控与交互控制台</span>
+      </div>
+      <div class="topbar-right">
+        <span class="pill" id="rule-pill">静默变灰 5m · 自动移除 8m</span>
+        <span class="pill" id="conn-pill"><span class="dot" id="conn-dot"></span><span id="conn-text">连接中…</span></span>
+        <button class="icon-btn" id="sidebar-toggle" title="折叠/展开侧栏 (S)">«</button>
+        <button class="icon-btn" id="fullscreen-btn" title="进入全屏 (F)"></button>
+      </div>
+    </header>
+
+    <div class="workspace" id="workspace">
+      <aside class="sidebar" id="sidebar">
+        <div class="sidebar-full">
+          <div class="sidebar-header">
+            <span class="sidebar-title">Sessions (<span id="session-count">0</span>)</span>
+            <div style="display:flex;align-items:center;gap:8px;">
+              <span class="badge badge-pending" id="global-pending-badge" style="display:none;">0 待确认</span>
+              <button class="icon-btn" id="sidebar-collapse" title="折叠侧栏 (S)">«</button>
+            </div>
+          </div>
+          <div class="session-list" id="session-list"></div>
+        </div>
+        <div class="sidebar-rail">
+          <button class="rail-btn" id="rail-expand" title="展开侧栏 (S)">»</button>
+          <div class="rail-pending" id="rail-pending" title="待确认事件数">0</div>
+          <div class="rail-dots" id="rail-dots"></div>
+        </div>
+      </aside>
+
+      <main class="main">
+        <div class="pending-banner" id="pending-banner">
+          <span id="pending-banner-text">有其他会话正在等待用户确认</span>
+          <button class="btn btn-primary" style="padding:5px 12px;font-size:12px;" id="pending-jump-btn">立即前往处理</button>
+        </div>
+
+        <div id="session-header" class="session-header" style="display:none;"></div>
+
+        <div id="filter-bar" class="filter-bar" style="display:none;"></div>
+
+        <div id="empty-state" class="empty-state">
+          <div class="empty-icon">⚡</div>
+          <h3 style="color:var(--text);font-size:17px;">等待 Claude CLI / Pi Agent CLI Hook 事件</h3>
+          <p style="max-width:500px;font-size:13px;">
+            当本地或远程 CLI 通过 HTTP POST 推送事件到 <code style="font-family:var(--mono);color:#67e8f9;">/hook</code> 时，事件将以结构化时间线呈现。点击任意一行可查看渲染后的事件卡（决策、diff、命令高亮、原始 JSON）。
+          </p>
+          <pre class="code-snippet" id="curl-hint"></pre>
+        </div>
+
+        <div id="timeline" class="timeline" style="display:none;"></div>
+
+        <div id="drawer-overlay" class="drawer-overlay"></div>
+        <aside id="drawer" class="drawer"></aside>
+      </main>
+    </div>
+  </div>
+
+  <script type="module" src="/src/main.js"></script>
+</body>
+</html>

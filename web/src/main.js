@@ -1,0 +1,485 @@
+// Codebar 应用入口: 状态/SSE/侧栏/会话头（自 static/index.html 移植），
+// 事件流替换为 FR-1 时间线 + FR-2 事件卡抽屉（BRD-002）。
+
+import './style.css';
+import { createTimeline } from './timeline.js';
+import { createDrawer } from './card.js';
+import { extractEventView } from './pipeline.js';
+import { escapeHtml, formatTime, formatDuration } from './util.js';
+
+const state = {
+  sessions: new Map(),
+  selectedId: null,
+  dimAfterSecs: 300,
+  expireAfterSecs: 480,
+  waitTimeoutSecs: 300,
+  clockOffsetMs: 0,
+  jumpSessionId: null,
+  sidebarCollapsed: localStorage.getItem('codebar.sidebarCollapsed') === '1',
+};
+
+const $sessionList = document.getElementById('session-list');
+const $sessionCount = document.getElementById('session-count');
+const $globalPendingBadge = document.getElementById('global-pending-badge');
+const $sessionHeader = document.getElementById('session-header');
+const $emptyState = document.getElementById('empty-state');
+const $pendingBanner = document.getElementById('pending-banner');
+const $pendingBannerText = document.getElementById('pending-banner-text');
+const $pendingJumpBtn = document.getElementById('pending-jump-btn');
+const $connDot = document.getElementById('conn-dot');
+const $connText = document.getElementById('conn-text');
+const $rulePill = document.getElementById('rule-pill');
+const $curlHint = document.getElementById('curl-hint');
+const $workspace = document.getElementById('workspace');
+const $railPending = document.getElementById('rail-pending');
+const $railDots = document.getElementById('rail-dots');
+const $drawerOverlay = document.getElementById('drawer-overlay');
+const $drawer = document.getElementById('drawer');
+
+const FS_MAX_ICON = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3H5a2 2 0 0 0-2 2v3"/><path d="M21 8V5a2 2 0 0 0-2-2h-3"/><path d="M3 16v3a2 2 0 0 0 2 2h3"/><path d="M16 21h3a2 2 0 0 0 2-2v-3"/></svg>';
+const FS_MIN_ICON = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3v3a2 2 0 0 1-2 2H3"/><path d="M21 8h-3a2 2 0 0 1-2-2V3"/><path d="M3 16h3a2 2 0 0 1 2 2v3"/><path d="M16 21v-3a2 2 0 0 1 2-2h3"/></svg>';
+
+function serverNow() {
+  return Date.now() + state.clockOffsetMs;
+}
+
+const timeline = createTimeline({
+  container: document.getElementById('timeline'),
+  filterBar: document.getElementById('filter-bar'),
+  serverNow,
+  onSelectEvent: (view) => drawer.open(view),
+});
+const drawer = createDrawer({ overlayEl: $drawerOverlay, drawerEl: $drawer });
+
+$curlHint.textContent = `curl -X POST ${location.origin}/hook \\
+  -H "Content-Type: application/json" \\
+  -d '{"session_id":"demo-1","hook_event_name":"SessionStart","cwd":"/workspace/demo"}'`;
+
+$pendingJumpBtn.addEventListener('click', () => {
+  if (state.jumpSessionId && state.sessions.has(state.jumpSessionId)) {
+    selectSession(state.jumpSessionId);
+  }
+});
+
+/* ---- 侧栏折叠 / 全屏（移植） ---- */
+const $sidebarToggle = document.getElementById('sidebar-toggle');
+const $sidebarCollapse = document.getElementById('sidebar-collapse');
+const $railExpand = document.getElementById('rail-expand');
+const $fullscreenBtn = document.getElementById('fullscreen-btn');
+
+function applySidebarState() {
+  $workspace.classList.toggle('collapsed', state.sidebarCollapsed);
+  $sidebarToggle.textContent = state.sidebarCollapsed ? '»' : '«';
+  $sidebarToggle.title = state.sidebarCollapsed ? '展开侧栏 (S)' : '折叠侧栏 (S)';
+  localStorage.setItem('codebar.sidebarCollapsed', state.sidebarCollapsed ? '1' : '0');
+}
+
+function toggleSidebar() {
+  state.sidebarCollapsed = !state.sidebarCollapsed;
+  applySidebarState();
+}
+
+function isFullscreen() {
+  return Boolean(document.fullscreenElement || document.webkitFullscreenElement);
+}
+
+function toggleFullscreen() {
+  if (isFullscreen()) {
+    const exit = document.exitFullscreen || document.webkitExitFullscreen;
+    if (exit) exit.call(document);
+  } else {
+    const req = document.documentElement.requestFullscreen || document.documentElement.webkitRequestFullscreen;
+    if (req) {
+      const p = req.call(document.documentElement);
+      if (p && typeof p.catch === 'function') p.catch(() => {});
+    }
+  }
+}
+
+function updateFullscreenBtn() {
+  const on = isFullscreen();
+  $fullscreenBtn.innerHTML = on ? FS_MIN_ICON : FS_MAX_ICON;
+  $fullscreenBtn.title = on ? '退出全屏 (F)' : '进入全屏 (F)';
+}
+
+$sidebarToggle.addEventListener('click', toggleSidebar);
+$sidebarCollapse.addEventListener('click', toggleSidebar);
+$railExpand.addEventListener('click', toggleSidebar);
+$fullscreenBtn.addEventListener('click', toggleFullscreen);
+document.addEventListener('fullscreenchange', updateFullscreenBtn);
+document.addEventListener('webkitfullscreenchange', updateFullscreenBtn);
+
+document.addEventListener('keydown', (e) => {
+  const t = e.target;
+  if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return;
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  const k = e.key.toLowerCase();
+  if (k === 's') toggleSidebar();
+  else if (k === 'f') toggleFullscreen();
+});
+
+/* ---- 会话工具（移植） ---- */
+function detectAgentType(s) {
+  if (s && (s.agent_type === 'claude' || s.agent_type === 'pi')) return s.agent_type;
+  const c = String((s && s.client) || '').toLowerCase();
+  if (c === 'pi' || c.startsWith('pi-') || c.includes('pi-agent') || c.includes('pi_agent')) return 'pi';
+  if (c.includes('claude')) return 'claude';
+  return 'unknown';
+}
+
+function renderAgentBadge(s) {
+  const kind = detectAgentType(s);
+  if (kind === 'claude') return `<span class="badge badge-claude">Claude</span>`;
+  if (kind === 'pi') return `<span class="badge badge-pi">Pi Agent</span>`;
+  return `<span class="badge badge-client">${escapeHtml((s && s.client) || 'cli')}</span>`;
+}
+
+function countPending(session) {
+  if (!session || !session.events) return 0;
+  return session.events.filter((e) => e.interaction && e.interaction.status === 'pending').length;
+}
+
+function isSessionDimmed(session) {
+  if (!session) return false;
+  if (countPending(session) > 0) return false;
+  const idleSecs = (serverNow() - session.last_event_at) / 1000;
+  return idleSecs >= state.dimAfterSecs;
+}
+
+function sortedSessions() {
+  return Array.from(state.sessions.values()).sort((a, b) => b.last_event_at - a.last_event_at);
+}
+
+/* ---- 数据流（移植） ---- */
+async function fetchInitialSnapshot() {
+  try {
+    const res = await fetch('/api/sessions');
+    if (!res.ok) return;
+    const data = await res.json();
+    state.dimAfterSecs = data.dim_after_secs ?? 300;
+    state.expireAfterSecs = data.expire_after_secs ?? 480;
+    state.waitTimeoutSecs = data.wait_timeout_secs ?? 300;
+    if (data.server_time) state.clockOffsetMs = data.server_time - Date.now();
+    $rulePill.textContent = `静默变灰 ${formatDuration(state.dimAfterSecs)} · 自动移除 ${formatDuration(state.expireAfterSecs)} · 等待超时 ${formatDuration(state.waitTimeoutSecs)}`;
+
+    state.sessions.clear();
+    for (const s of data.sessions || []) state.sessions.set(s.session_id, s);
+
+    if (state.selectedId && !state.sessions.has(state.selectedId)) state.selectedId = null;
+    if (!state.selectedId && state.sessions.size > 0) state.selectedId = sortedSessions()[0].session_id;
+
+    renderAll();
+  } catch (err) {
+    console.error('Failed to fetch sessions:', err);
+  }
+}
+
+function connectSSE() {
+  let hasConnectedOnce = false;
+  const es = new EventSource('/api/events');
+  es.onopen = () => {
+    $connDot.className = 'dot ok';
+    $connText.textContent = '实时已连接';
+    if (hasConnectedOnce) fetchInitialSnapshot();
+    hasConnectedOnce = true;
+  };
+  es.addEventListener('shutdown', () => {
+    $connDot.className = 'dot warn';
+    $connText.textContent = '服务重启/关闭中，等待重连…';
+  });
+  es.onerror = () => {
+    $connDot.className = 'dot err';
+    $connText.textContent = '连接断开，重连中…';
+  };
+  es.onmessage = (evt) => {
+    try {
+      handleRealtimeMessage(JSON.parse(evt.data));
+    } catch (e) {
+      console.error('Bad SSE payload:', e);
+    }
+  };
+}
+
+function handleRealtimeMessage(msg) {
+  switch (msg.type) {
+    case 'session_updated': {
+      const s = msg.session;
+      state.sessions.set(s.session_id, s);
+      if (!state.selectedId) state.selectedId = s.session_id;
+      renderSidebar();
+      if (state.selectedId === s.session_id) renderActiveSession(false);
+      updatePendingBanner();
+      break;
+    }
+    case 'event_added': {
+      const s = state.sessions.get(msg.session_id);
+      if (!s) { fetchInitialSnapshot(); return; }
+      s.events.push(msg.event);
+      s.status = msg.session_status;
+      s.last_event_at = msg.last_event_at;
+      s.current_tool = msg.current_tool;
+      s.is_dimmed = false;
+
+      renderSidebar();
+      if (state.selectedId === msg.session_id) {
+        renderSessionHeader(s);
+        timeline.appendEvent(msg.event);
+        scrollTimelineToBottom();
+      }
+      updatePendingBanner();
+      break;
+    }
+    case 'interaction_updated': {
+      const s = state.sessions.get(msg.session_id);
+      if (!s) return;
+      s.status = msg.session_status;
+      s.last_event_at = msg.last_event_at;
+      const ev = s.events.find((e) => e.id === msg.event_id);
+      if (ev) ev.interaction = msg.interaction;
+      renderSidebar();
+      if (state.selectedId === msg.session_id) {
+        renderSessionHeader(s);
+        if (ev) timeline.replaceEvent(ev);
+      }
+      updatePendingBanner();
+      break;
+    }
+    case 'session_removed': {
+      state.sessions.delete(msg.session_id);
+      if (state.selectedId === msg.session_id) {
+        const list = sortedSessions();
+        state.selectedId = list.length > 0 ? list[0].session_id : null;
+      }
+      renderAll();
+      break;
+    }
+  }
+}
+
+function selectSession(sessionId) {
+  state.selectedId = sessionId;
+  drawer.close();
+  renderSidebar();
+  renderActiveSession(true);
+  updatePendingBanner();
+}
+
+async function deleteSession(sessionId) {
+  try {
+    await fetch(`/api/sessions/${encodeURIComponent(sessionId)}`, { method: 'DELETE' });
+  } catch (e) {
+    console.error(e);
+  }
+}
+
+function renderAll() {
+  renderSidebar();
+  renderActiveSession(true);
+  updatePendingBanner();
+}
+
+function updatePendingBanner() {
+  let totalPending = 0;
+  let otherPendingSession = null;
+
+  for (const s of state.sessions.values()) {
+    const p = countPending(s);
+    totalPending += p;
+    if (p > 0 && s.session_id !== state.selectedId && !otherPendingSession) otherPendingSession = s;
+  }
+
+  if (totalPending > 0) {
+    $globalPendingBadge.style.display = 'inline-flex';
+    $globalPendingBadge.textContent = `${totalPending} 待确认`;
+    $railPending.style.display = 'grid';
+    $railPending.textContent = String(totalPending);
+  } else {
+    $globalPendingBadge.style.display = 'none';
+    $railPending.style.display = 'none';
+  }
+
+  if (otherPendingSession) {
+    state.jumpSessionId = otherPendingSession.session_id;
+    $pendingBannerText.textContent = `会话「${otherPendingSession.project_name}」有待用户确认事件，HTTP 请求正在等待响应`;
+    $pendingBanner.classList.add('show');
+  } else {
+    state.jumpSessionId = null;
+    $pendingBanner.classList.remove('show');
+  }
+}
+
+function renderSidebar() {
+  const list = sortedSessions();
+  $sessionCount.textContent = String(list.length);
+
+  $railDots.innerHTML = list.map((s) => {
+    const kind = detectAgentType(s);
+    const pending = countPending(s);
+    const dim = isSessionDimmed(s);
+    const cls = [
+      'rail-dot',
+      kind === 'pi' ? 'pi' : kind === 'claude' ? 'claude' : 'unknown',
+      s.session_id === state.selectedId ? 'active' : '',
+      pending > 0 ? 'pending' : (dim ? 'dim' : ''),
+    ].filter(Boolean).join(' ');
+    const hint = pending > 0 ? ` · ${pending} 待确认` : '';
+    return `<div class="${cls}" data-rail-session="${escapeHtml(s.session_id)}" title="${escapeHtml(s.project_name)}${hint}"></div>`;
+  }).join('');
+  $railDots.querySelectorAll('[data-rail-session]').forEach((el) => {
+    el.addEventListener('click', () => selectSession(el.getAttribute('data-rail-session')));
+  });
+
+  if (list.length === 0) {
+    $sessionList.innerHTML = `<div style="padding:24px 12px;text-align:center;color:var(--text-dim);font-size:12.5px;">暂无活跃会话</div>`;
+    return;
+  }
+
+  $sessionList.innerHTML = list.map((s) => {
+    const pending = countPending(s);
+    const dimmed = isSessionDimmed(s);
+    const active = s.session_id === state.selectedId;
+    const kind = detectAgentType(s);
+    const agentCls = kind === 'claude' ? 'agent-claude' : kind === 'pi' ? 'agent-pi' : '';
+    const dotClass = pending > 0 ? 'warn' : dimmed ? 'dim' : (s.status === 'ended' ? 'dim' : 'ok');
+    const idleSecs = Math.max(0, (serverNow() - s.last_event_at) / 1000);
+    const remainDelete = Math.max(0, state.expireAfterSecs - idleSecs);
+    const timerLabel = dimmed
+      ? `已静默 ${formatDuration(idleSecs)} · ${formatDuration(remainDelete)} 后移除`
+      : `${formatDuration(idleSecs)} 前`;
+
+    return `
+      <div class="session-item ${agentCls} ${active ? 'active' : ''} ${pending > 0 ? 'has-pending' : ''} ${dimmed ? 'dimmed' : ''}"
+           data-session-item="${escapeHtml(s.session_id)}">
+        <div class="session-item-top">
+          <div class="session-name">
+            <span class="dot ${dotClass}"></span>
+            <span title="${escapeHtml(s.project_name)}">${escapeHtml(s.project_name)}</span>
+          </div>
+          ${pending > 0
+            ? `<span class="badge badge-pending">待确认 ${pending}</span>`
+            : dimmed
+              ? `<span class="badge badge-dim">静默</span>`
+              : `<span class="badge badge-count">${s.events.length}</span>`
+          }
+        </div>
+        <div class="session-meta">
+          <span class="session-id-short" title="${escapeHtml(s.session_id)}">${escapeHtml(s.session_id)}</span>
+          ${renderAgentBadge(s)}
+        </div>
+        <div class="session-meta" style="margin-top:4px;">
+          <span data-timer-session="${escapeHtml(s.session_id)}">${timerLabel}</span>
+          <span>${escapeHtml(statusLabel(s, dimmed))}</span>
+        </div>
+      </div>
+    `;
+  }).join('');
+
+  $sessionList.querySelectorAll('[data-session-item]').forEach((el) => {
+    el.addEventListener('click', () => selectSession(el.getAttribute('data-session-item')));
+  });
+}
+
+function statusLabel(s, dimmed) {
+  if (countPending(s) > 0) return '等待确认';
+  if (dimmed) return '已变灰';
+  switch (s.status) {
+    case 'working': return s.current_tool ? `运行 ${s.current_tool}` : '处理中';
+    case 'active': return '活跃';
+    case 'idle': return '空闲';
+    case 'ended': return '已结束';
+    case 'stale': return '已静默';
+    default: return s.status || '';
+  }
+}
+
+function renderActiveSession(scrollBottom) {
+  const s = state.selectedId ? state.sessions.get(state.selectedId) : null;
+  if (!s) {
+    $sessionHeader.style.display = 'none';
+    document.getElementById('filter-bar').style.display = 'none';
+    document.getElementById('timeline').style.display = 'none';
+    $emptyState.style.display = 'flex';
+    return;
+  }
+
+  $emptyState.style.display = 'none';
+  $sessionHeader.style.display = 'flex';
+  document.getElementById('filter-bar').style.display = 'flex';
+  document.getElementById('timeline').style.display = 'flex';
+
+  renderSessionHeader(s);
+
+  const dimmed = isSessionDimmed(s);
+  document.getElementById('timeline').classList.toggle('dimmed', dimmed);
+  timeline.setEvents(s.events);
+  if (scrollBottom) scrollTimelineToBottom();
+}
+
+function renderSessionHeader(s) {
+  const dimmed = isSessionDimmed(s);
+  const pending = countPending(s);
+  const dotClass = pending > 0 ? 'warn' : dimmed ? 'dim' : 'ok';
+  $sessionHeader.classList.toggle('dimmed', dimmed);
+  $sessionHeader.innerHTML = `
+    <div class="sh-left">
+      <div class="sh-title">
+        <span class="dot ${dotClass}"></span>
+        <span>${escapeHtml(s.project_name)}</span>
+        ${renderAgentBadge(s)}
+        ${pending > 0 ? `<span class="badge badge-pending">等待用户确认 (${pending})</span>` : ''}
+        ${dimmed ? `<span class="badge badge-dim">超过 ${formatDuration(state.dimAfterSecs)} 无事件 · 已变灰</span>` : ''}
+      </div>
+      <div class="sh-sub">
+        <span>session: ${escapeHtml(s.session_id)}</span>
+        ${s.cwd ? `<span>cwd: ${escapeHtml(s.cwd)}</span>` : ''}
+        <span>事件数: ${s.events.length}</span>
+      </div>
+    </div>
+    <div class="sh-actions">
+      <button class="btn btn-ghost" id="btn-delete-session">移除会话</button>
+    </div>
+  `;
+  const delBtn = document.getElementById('btn-delete-session');
+  if (delBtn) delBtn.addEventListener('click', () => deleteSession(s.session_id));
+}
+
+function scrollTimelineToBottom() {
+  requestAnimationFrame(() => {
+    const $timeline = document.getElementById('timeline');
+    $timeline.scrollTop = $timeline.scrollHeight;
+  });
+}
+
+// 平滑秒级 tick（移植: 变灰过渡、卡片倒计时，不触碰交互表单）
+setInterval(() => {
+  const now = serverNow();
+  for (const s of state.sessions.values()) {
+    const dimmed = isSessionDimmed(s);
+    const idleSecs = Math.max(0, (now - s.last_event_at) / 1000);
+    const remainDelete = Math.max(0, state.expireAfterSecs - idleSecs);
+
+    const itemEl = $sessionList.querySelector(`[data-session-item="${CSS.escape(s.session_id)}"]`);
+    if (itemEl) itemEl.classList.toggle('dimmed', dimmed);
+    const timerEl = $sessionList.querySelector(`[data-timer-session="${CSS.escape(s.session_id)}"]`);
+    if (timerEl) {
+      timerEl.textContent = dimmed
+        ? `已静默 ${formatDuration(idleSecs)} · ${formatDuration(remainDelete)} 后移除`
+        : `${formatDuration(idleSecs)} 前`;
+    }
+
+    if (state.selectedId === s.session_id) {
+      $sessionHeader.classList.toggle('dimmed', dimmed);
+      document.getElementById('timeline').classList.toggle('dimmed', dimmed);
+    }
+  }
+  document.querySelectorAll('[data-timer-card]').forEach((el) => {
+    const exp = Number(el.getAttribute('data-expires-at'));
+    const remain = Math.max(0, Math.ceil((exp - now) / 1000));
+    el.textContent = `等待确认 · 剩余 ${formatDuration(remain)}`;
+  });
+}, 1000);
+
+applySidebarState();
+updateFullscreenBtn();
+fetchInitialSnapshot();
+connectSSE();
