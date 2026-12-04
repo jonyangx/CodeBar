@@ -50,7 +50,8 @@ export function createScrollNav({ scrollEl, anchorSelector = '[data-anchor="prom
   }
 
   function jumpTo(y, smooth = true) {
-    scrollEl.scrollTo({ top: Math.max(0, y), behavior: smooth ? 'smooth' : 'auto' });
+    const reducedMotion = import.meta.env.MODE === 'android' && matchMedia('(prefers-reduced-motion: reduce)').matches;
+    scrollEl.scrollTo({ top: Math.max(0, y), behavior: smooth && !reducedMotion ? 'smooth' : 'auto' });
   }
 
   // 行的 offsetTop 相对定位祖先 .main，需扣除滚动容器自身偏移换算为容器内坐标

@@ -6,10 +6,12 @@
  *
  * 可选环境变量:
  *   CODEBAR_PI_HOOK_URL      默认 http://127.0.0.1:17527/hook/pi
+ *   CODEBAR_HOOK_TOKEN       可选的 Bearer 令牌，接入 Android 时使用应用显示的令牌
  *   CODEBAR_BLOCK_DANGEROUS  设为 "1" 时对危险 bash 命令（如 rm -rf / git push -f）挂起等待浏览器审批
  */
 
 const HOOK_URL = process.env.CODEBAR_PI_HOOK_URL || "http://127.0.0.1:17527/hook/pi";
+const HOOK_TOKEN = process.env.CODEBAR_HOOK_TOKEN;
 const BLOCK_DANGEROUS = process.env.CODEBAR_BLOCK_DANGEROUS === "1";
 
 const PASSIVE_EVENTS = [
@@ -59,6 +61,7 @@ async function postToCodebar(
       headers: {
         "Content-Type": "application/json",
         "X-Codebar-Client": "pi-agent",
+        ...(HOOK_TOKEN ? { Authorization: `Bearer ${HOOK_TOKEN}` } : {}),
       },
       body: JSON.stringify(payload),
       signal: controller.signal,

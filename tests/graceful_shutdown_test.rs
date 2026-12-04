@@ -5,6 +5,7 @@ use tokio::net::TcpListener;
 use tokio::sync::oneshot;
 
 use codebar::config::ServerConfig;
+use codebar::protocol::HookInput;
 use codebar::server::build_router;
 use codebar::state::{AppState, InteractionStatus};
 
@@ -123,6 +124,32 @@ async fn test_graceful_shutdown_closes_sse_and_releases_blocking_hook() {
     let sess = state.get_session("sess-shutdown").await.unwrap();
     let card = sess.events.last().unwrap().interaction.as_ref().unwrap();
     assert_eq!(card.status, InteractionStatus::Cancelled);
+}
+
+#[tokio::test]
+async fn test_waiter_registration_queued_during_shutdown_fails_open() {
+    let state = AppState::new(ServerConfig::default());
+    let input: HookInput = serde_json::from_value(json!({
+        "session_id": "sess-shutdown-race",
+        "hook_event_name": "PermissionRequest",
+        "tool_name": "Bash"
+    }))
+    .unwrap();
+    let locked = state.inner.write().await;
+    let mut registration = Box::pin(state.register_blocking_event(&input));
+    assert!(futures_util::poll!(&mut registration).is_pending());
+    let mut shutdown = Box::pin(state.begin_shutdown());
+    assert!(futures_util::poll!(&mut shutdown).is_pending());
+    assert!(state.is_shutting_down());
+    drop(locked);
+
+    let (_, _, _, mut response) = registration.await;
+    assert!(matches!(
+        response.try_recv(),
+        Err(oneshot::error::TryRecvError::Closed)
+    ));
+    assert_eq!(shutdown.await, 0);
+    assert!(state.get_session("sess-shutdown-race").await.is_none());
 }
 
 #[tokio::test]

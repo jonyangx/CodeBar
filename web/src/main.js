@@ -7,6 +7,10 @@ import { createDrawer } from './card.js';
 import { createScrollNav } from './scroll-nav.js';
 import { extractEventView } from './pipeline.js';
 import { escapeHtml, formatTime, formatDuration } from './util.js';
+import { setupAndroidShell } from './android.js';
+
+const isAndroid = import.meta.env.MODE === 'android';
+if (isAndroid) import('./android.css');
 
 const state = {
   sessions: new Map(),
@@ -31,6 +35,8 @@ const $pendingBannerText = document.getElementById('pending-banner-text');
 const $pendingJumpBtn = document.getElementById('pending-jump-btn');
 const $connDot = document.getElementById('conn-dot');
 const $connText = document.getElementById('conn-text');
+const $peekDot = document.getElementById('peek-dot');
+const $peekStatus = document.getElementById('peek-status');
 const $rulePill = document.getElementById('rule-pill');
 const $curlHint = document.getElementById('curl-hint');
 const $workspace = document.getElementById('workspace');
@@ -44,12 +50,18 @@ const FS_MIN_ICON = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none"
 
 /* ---- P0 全局异常网: 任何漏网脚本异常/未处理 Promise 拒绝不再静默 ---- */
 let pageErrorMarked = false;
+// 连接状态单一出口：顶栏 pill 与折叠细条同步更新。
+function setConnState(dotClass, text) {
+  $connDot.className = dotClass;
+  $connText.textContent = text;
+  $peekDot.className = dotClass;
+  $peekStatus.textContent = text;
+}
 function markPageError(reason) {
   console.error('[page] 未捕获异常:', reason);
   if (pageErrorMarked) return;
   pageErrorMarked = true;
-  $connDot.className = 'dot err';
-  $connText.textContent = '页面发生脚本异常，部分渲染可能受影响';
+  setConnState('dot err', '页面发生脚本异常，部分渲染可能受影响');
 }
 window.addEventListener('error', (e) => markPageError(e.error || e.message));
 window.addEventListener('unhandledrejection', (e) => markPageError(e.reason));
@@ -58,16 +70,19 @@ function serverNow() {
   return Date.now() + state.clockOffsetMs;
 }
 
+const android = isAndroid ? setupAndroidShell() : null;
+const $timeline = document.getElementById('timeline');
 const timeline = createTimeline({
-  container: document.getElementById('timeline'),
+  container: $timeline,
   filterBar: document.getElementById('filter-bar'),
   serverNow,
   onSelectEvent: (view) => drawer.open(view),
   // 过滤器/增量更新改变内容高度后，同步导航条拖块位置
   onRender: () => scrollNav.refresh(),
 });
-const drawer = createDrawer({ overlayEl: $drawerOverlay, drawerEl: $drawer });
-const scrollNav = createScrollNav({ scrollEl: document.getElementById('timeline') });
+const drawer = createDrawer({ overlayEl: $drawerOverlay, drawerEl: $drawer, dialog: android?.eventDialog });
+const scrollNav = createScrollNav({ scrollEl: $timeline });
+if (isAndroid) new ResizeObserver(scrollNav.refresh).observe($timeline);
 
 $curlHint.textContent = `curl -X POST ${location.origin}/hook \\
   -H "Content-Type: application/json" \\
@@ -120,28 +135,33 @@ function updateFullscreenBtn() {
   $fullscreenBtn.title = on ? '退出全屏 (F)' : '进入全屏 (F)';
 }
 
-$sidebarToggle.addEventListener('click', toggleSidebar);
-$sidebarCollapse.addEventListener('click', toggleSidebar);
-$railExpand.addEventListener('click', toggleSidebar);
-$fullscreenBtn.addEventListener('click', toggleFullscreen);
-document.addEventListener('fullscreenchange', updateFullscreenBtn);
-document.addEventListener('webkitfullscreenchange', updateFullscreenBtn);
+if (!isAndroid) {
+  $sidebarToggle.addEventListener('click', toggleSidebar);
+  $sidebarCollapse.addEventListener('click', toggleSidebar);
+  $railExpand.addEventListener('click', toggleSidebar);
+  $fullscreenBtn.addEventListener('click', toggleFullscreen);
+  document.addEventListener('fullscreenchange', updateFullscreenBtn);
+  document.addEventListener('webkitfullscreenchange', updateFullscreenBtn);
+  applySidebarState();
+  updateFullscreenBtn();
+}
 
 document.addEventListener('keydown', (e) => {
   const t = e.target;
   if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) return;
   if (e.metaKey || e.ctrlKey || e.altKey) return;
+  if (isAndroid && t?.closest?.('dialog[open]')) return;
   const k = e.key.toLowerCase();
-  if (k === 's') toggleSidebar();
-  else if (k === 'f') toggleFullscreen();
+  if (!isAndroid && k === 's') toggleSidebar();
+  else if (!isAndroid && k === 'f') toggleFullscreen();
   else if (k === 'home') scrollTimelineToEdge('top');
   else if (k === 'end') scrollTimelineToEdge('bottom');
 });
 
 function scrollTimelineToEdge(edge) {
-  const el = document.getElementById('timeline');
-  if (!el || el.style.display === 'none') return;
-  if (edge === 'top') el.scrollTo({ top: 0, behavior: 'smooth' });
+  if ($timeline.style.display === 'none') return;
+  const reducedMotion = isAndroid && matchMedia('(prefers-reduced-motion: reduce)').matches;
+  if (edge === 'top') $timeline.scrollTo({ top: 0, behavior: reducedMotion ? 'auto' : 'smooth' });
   else scrollTimelineToBottom();
 }
 
@@ -217,18 +237,15 @@ function connectSSE() {
   let hasConnectedOnce = false;
   const es = new EventSource('/api/events');
   es.onopen = () => {
-    $connDot.className = 'dot ok';
-    $connText.textContent = '实时已连接';
+    setConnState('dot ok', '实时已连接');
     if (hasConnectedOnce) fetchInitialSnapshot();
     hasConnectedOnce = true;
   };
   es.addEventListener('shutdown', () => {
-    $connDot.className = 'dot warn';
-    $connText.textContent = '服务重启/关闭中，等待重连…';
+    setConnState('dot warn', '服务重启/关闭中，等待重连…');
   });
   es.onerror = () => {
-    $connDot.className = 'dot err';
-    $connText.textContent = '连接断开，重连中…';
+    setConnState('dot err', '连接断开，重连中…');
   };
   es.onmessage = (evt) => {
     try {
@@ -312,6 +329,7 @@ function handleRealtimeMessage(msg) {
 function selectSession(sessionId) {
   state.selectedId = sessionId;
   drawer.close();
+  if (android?.sessionsDialog.open) android.sessionsDialog.close();
   renderSidebar();
   renderActiveSession(true);
   updatePendingBanner();
@@ -400,30 +418,32 @@ function renderSidebar() {
       ? `已静默 ${formatDuration(idleSecs)} · ${formatDuration(remainDelete)} 后移除`
       : `${formatDuration(idleSecs)} 前`;
 
+    const itemTag = isAndroid ? 'button' : 'div';
+    const attributes = isAndroid ? `type="button" aria-current="${active}"` : '';
     return `
-      <div class="session-item ${agentCls} ${active ? 'active' : ''} ${pending > 0 ? 'has-pending' : ''} ${dimmed ? 'dimmed' : ''}"
-           data-session-item="${escapeHtml(s.session_id)}">
-        <div class="session-item-top">
-          <div class="session-name">
+      <${itemTag} class="session-item ${agentCls} ${active ? 'active' : ''} ${pending > 0 ? 'has-pending' : ''} ${dimmed ? 'dimmed' : ''}"
+           ${attributes} data-session-item="${escapeHtml(s.session_id)}">
+        <span class="session-item-top">
+          <span class="session-name">
             <span class="dot ${dotClass}"></span>
             <span title="${escapeHtml(s.project_name)}">${escapeHtml(s.project_name)}</span>
-          </div>
+          </span>
           ${pending > 0
             ? `<span class="badge badge-pending">待确认 ${pending}</span>`
             : dimmed
               ? `<span class="badge badge-dim">静默</span>`
               : `<span class="badge badge-count">${s.events.length}</span>`
           }
-        </div>
-        <div class="session-meta">
+        </span>
+        <span class="session-meta">
           <span class="session-id-short" title="${escapeHtml(s.session_id)}">${escapeHtml(s.session_id)}</span>
           ${renderAgentBadge(s)}
-        </div>
-        <div class="session-meta" style="margin-top:4px;">
+        </span>
+        <span class="session-meta" style="margin-top:4px;">
           <span data-timer-session="${escapeHtml(s.session_id)}">${timerLabel}</span>
           <span>${escapeHtml(statusLabel(s, dimmed))}</span>
-        </div>
-      </div>
+        </span>
+      </${itemTag}>
     `;
   }).join('');
 
@@ -495,7 +515,9 @@ function renderSessionHeader(s) {
     </div>
   `;
   const delBtn = document.getElementById('btn-delete-session');
-  if (delBtn) delBtn.addEventListener('click', () => deleteSession(s.session_id));
+  if (delBtn) {
+    delBtn.addEventListener('click', () => deleteSession(s.session_id));
+  }
 }
 
 // 追底滚动: 逐帧把时间线钉在底部，直到内容高度稳定且已贴底。
@@ -505,13 +527,13 @@ function renderSessionHeader(s) {
 let settleRaf = 0;
 let settleLastHeight = -1;
 function scrollTimelineToBottom() {
-  const el = document.getElementById('timeline');
-  if (!el) return;
+  const el = $timeline;
   if (settleRaf) cancelAnimationFrame(settleRaf);
   settleLastHeight = -1;
   const tick = () => {
     settleRaf = 0;
     if (el._navDragging) return; // 导航条拖拽定位期间不抢滚动
+    if (isAndroid && el.querySelector('.confirm-card.pending input:focus')) return;
     el.scrollTop = el.scrollHeight;
     const h = el.scrollHeight;
     if (h === settleLastHeight && el.scrollTop + el.clientHeight >= h - 2) return;
@@ -550,7 +572,5 @@ setInterval(() => {
   });
 }, 1000);
 
-applySidebarState();
-updateFullscreenBtn();
 fetchInitialSnapshot();
 connectSSE();

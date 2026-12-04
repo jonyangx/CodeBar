@@ -1,0 +1,47 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-settings.json",
+  "hooks": {
+    "SessionStart": [
+      { "hooks": [{ "type": "command", "command": "python3 -I '/absolute/path/to/codebar/andriod/hooks/claude-forward.py'", "timeout": 8 }] }
+    ],
+    "SessionEnd": [
+      { "hooks": [{ "type": "command", "command": "python3 -I '/absolute/path/to/codebar/andriod/hooks/claude-forward.py'", "timeout": 8 }] }
+    ],
+    "UserPromptSubmit": [
+      { "hooks": [{ "type": "command", "command": "python3 -I '/absolute/path/to/codebar/andriod/hooks/claude-forward.py'", "timeout": 8 }] }
+    ],
+    "PreToolUse": [
+      { "hooks": [{ "type": "command", "command": "python3 -I '/absolute/path/to/codebar/andriod/hooks/claude-forward.py'", "timeout": 8 }] }
+    ],
+    "PostToolUse": [
+      { "hooks": [{ "type": "command", "command": "python3 -I '/absolute/path/to/codebar/andriod/hooks/claude-forward.py'", "timeout": 8 }] }
+    ],
+    "PostToolUseFailure": [
+      { "hooks": [{ "type": "command", "command": "python3 -I '/absolute/path/to/codebar/andriod/hooks/claude-forward.py'", "timeout": 8 }] }
+    ],
+    "PermissionRequest": [
+      { "hooks": [{ "type": "command", "command": "python3 -I '/absolute/path/to/codebar/andriod/hooks/claude-forward.py'", "timeout": 315 }] }
+    ],
+    "Elicitation": [
+      { "hooks": [{ "type": "command", "command": "python3 -I '/absolute/path/to/codebar/andriod/hooks/claude-forward.py'", "timeout": 315 }] }
+    ],
+    "Notification": [
+      { "hooks": [{ "type": "command", "command": "python3 -I '/absolute/path/to/codebar/andriod/hooks/claude-forward.py'", "timeout": 315 }] }
+    ],
+    "PreCompact": [
+      { "hooks": [{ "type": "command", "command": "python3 -I '/absolute/path/to/codebar/andriod/hooks/claude-forward.py'", "timeout": 8 }] }
+    ],
+    "PostCompact": [
+      { "hooks": [{ "type": "command", "command": "python3 -I '/absolute/path/to/codebar/andriod/hooks/claude-forward.py'", "timeout": 8 }] }
+    ],
+    "SubagentStart": [
+      { "hooks": [{ "type": "command", "command": "python3 -I '/absolute/path/to/codebar/andriod/hooks/claude-forward.py'", "timeout": 8 }] }
+    ],
+    "SubagentStop": [
+      { "hooks": [{ "type": "command", "command": "python3 -I '/absolute/path/to/codebar/andriod/hooks/claude-forward.py'", "timeout": 8 }] }
+    ],
+    "Stop": [
+      { "hooks": [{ "type": "command", "command": "python3 -I '/absolute/path/to/codebar/andriod/hooks/claude-forward.py'", "timeout": 8 }] }
+    ]
+  }
+}

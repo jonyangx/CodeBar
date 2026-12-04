@@ -7,19 +7,32 @@
 </head>
 <body>
   <div class="app">
-    <header class="topbar">
-      <div class="brand">
-        <div class="brand-logo">CB</div>
-        <span>Codebar</span>
-        <span class="brand-sub">Claude CLI / Pi Agent Hook 实时监控与交互控制台</span>
-      </div>
-      <div class="topbar-right">
-        <span class="pill" id="rule-pill">静默变灰 5m · 自动移除 8m</span>
-        <span class="pill" id="conn-pill"><span class="dot" id="conn-dot"></span><span id="conn-text">连接中…</span></span>
-        <button class="icon-btn" id="sidebar-toggle" title="折叠/展开侧栏 (S)">«</button>
-        <button class="icon-btn" id="fullscreen-btn" title="进入全屏 (F)"></button>
-      </div>
-    </header>
+    <div class="topbar-peek" id="topbar-peek">
+      <button class="peek-expand" id="topbar-expand" aria-label="展开顶部栏">▾</button>
+      <span class="dot" id="peek-dot"></span>
+      <span class="peek-status" id="peek-status">连接中…</span>
+      <span class="peek-spacer"></span>
+      <button class="icon-btn peek-settings" id="peek-home" aria-label="返回控制页">⌂</button>
+      <button class="icon-btn peek-settings" id="peek-settings" aria-label="打开设置">⚙</button>
+    </div>
+    <div class="top-chrome">
+      <header class="topbar" id="topbar">
+        <div class="brand">
+          <div class="brand-logo">CB</div>
+          <span>Codebar</span>
+          <span class="brand-sub">Claude CLI / Pi Agent Hook 实时监控与交互控制台</span>
+        </div>
+        <div class="topbar-right">
+          <span class="pill" id="rule-pill">静默变灰 5m · 自动移除 8m</span>
+          <span class="pill" id="conn-pill" role="status"><span class="dot" id="conn-dot"></span><span id="conn-text">连接中…</span></span>
+          <button class="icon-btn" id="home-btn" title="返回控制页">⌂</button>
+          <button class="icon-btn" id="settings-btn" title="打开设置">⚙</button>
+          <button class="icon-btn" id="topbar-collapse" title="折叠顶部栏">▴</button>
+          <button class="icon-btn" id="sidebar-toggle" title="折叠/展开侧栏 (S)">«</button>
+          <button class="icon-btn" id="fullscreen-btn" title="进入全屏 (F)"></button>
+        </div>
+      </header>
+    </div>
 
     <div class="workspace" id="workspace">
       <aside class="sidebar" id="sidebar">

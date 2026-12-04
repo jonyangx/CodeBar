@@ -8,6 +8,9 @@ import { buildInteractionCard } from './interaction.js';
 import { escapeHtml, formatTime, capText } from './util.js';
 import { h, textEl } from './ui.js';
 
+const isAndroid = import.meta.env.MODE === 'android';
+const clickableTag = isAndroid ? 'button' : 'div';
+
 const TIME_RANGES = [
   { value: 0, label: '全部时间' },
   { value: 300, label: '最近 5 分钟' },
@@ -24,9 +27,9 @@ export function createTimeline({ container, filterBar, serverNow, onSelectEvent,
   // ---- 过滤器（FR-1.5） ----
   filterBar.innerHTML = `
     <label class="f-check"><input type="checkbox" id="f-deny" /> 只看 deny / block</label>
-    <input type="text" id="f-tool" class="f-input" placeholder="tool 名称" />
-    <input type="text" id="f-kw" class="f-input f-kw" placeholder="路径 / 命令关键词" />
-    <select id="f-time" class="f-input">
+    <input type="text" id="f-tool" class="f-input" placeholder="tool 名称" aria-label="工具名称" />
+    <input type="text" id="f-kw" class="f-input f-kw" placeholder="路径 / 命令关键词" aria-label="路径或命令关键词" />
+    <select id="f-time" class="f-input" aria-label="时间范围">
       ${TIME_RANGES.map((r) => `<option value="${r.value}">${r.label}</option>`).join('')}
     </select>
     <span id="f-count" class="f-count"></span>
@@ -82,8 +85,19 @@ export function createTimeline({ container, filterBar, serverNow, onSelectEvent,
     }
   }
 
+  function openDetails(row, view, ev) {
+    if (isAndroid) {
+      row.setAttribute('aria-haspopup', 'dialog');
+      row.setAttribute('aria-controls', 'event-dialog');
+    }
+    row.addEventListener('click', () => {
+      if (isAndroid) row.focus({ preventScroll: true });
+      onSelectEvent(view, ev);
+    });
+  }
+
   function buildRow(view, ev) {
-    const row = h('div', 'tl-row');
+    const row = h(clickableTag, 'tl-row');
     row.setAttribute('data-event-id', view.id);
     const color = eventColor(view);
     row.classList.add(color.cls);
@@ -98,7 +112,7 @@ export function createTimeline({ container, filterBar, serverNow, onSelectEvent,
     const badge = statusBadge(view);
     if (badge) row.appendChild(textEl('span', `tl-badge b-${badge.toLowerCase()}`, badge));
 
-    row.addEventListener('click', () => onSelectEvent(view, ev));
+    openDetails(row, view, ev);
     return row;
   }
 
@@ -135,21 +149,21 @@ export function createTimeline({ container, filterBar, serverNow, onSelectEvent,
   // 优先级 2/3: 模型叙事气泡 —— Stop 结论（last_assistant_message）与
   // transcript 增量叙事（AssistantNarrative）共用，借鉴 ccglass 的 assistant 行。
   function buildAssistantRow(view) {
-    const row = h('div', 'bubble-row align-left');
+    const row = h(clickableTag, 'bubble-row align-left');
     row.setAttribute('data-event-id', view.id);
     const isConclusion = view.kind === 'lifecycle';
     const tag = isConclusion
       ? `✎ ${escapeHtml(view.hookEvent)} · 模型结论`
       : '✎ 模型发言';
     row.innerHTML = `
-      <div class="bubble assistant">
-        <div class="bubble-head">
-          <div class="bubble-tags"><span class="ev-tag assistant">${tag}</span></div>
+      <span class="bubble assistant">
+        <span class="bubble-head">
+          <span class="bubble-tags"><span class="ev-tag assistant">${tag}</span></span>
           <span class="bubble-time">${formatTime(view.timestamp)}</span>
-        </div>
-        <div class="bubble-summary">${escapeHtml(capText(view.assistantMessage || view.summary || ''))}</div>
-      </div>`;
-    row.addEventListener('click', () => onSelectEvent(view));
+        </span>
+        <span class="bubble-summary">${escapeHtml(capText(view.assistantMessage || view.summary || ''))}</span>
+      </span>`;
+    openDetails(row, view);
     return row;
   }
 
@@ -171,7 +185,7 @@ export function createTimeline({ container, filterBar, serverNow, onSelectEvent,
     const el = h('div', 'tl-group');
     el.setAttribute('data-group-key', seg.key);
     const color = eventColor(seg.events[0]);
-    const head = h('div', 'tl-group-head');
+    const head = h(clickableTag, 'tl-group-head');
     head.classList.add(color.cls);
     head.appendChild(textEl('span', `tl-marker ${color.cls}`, color.marker));
     const label = textEl('span', 'tl-group-label', `${seg.events[0].toolName || seg.events[0].hookEvent} × ${seg.count}`);
@@ -180,13 +194,18 @@ export function createTimeline({ container, filterBar, serverNow, onSelectEvent,
 
     const body = h('div', 'tl-group-body');
     body.hidden = !expandedGroups.has(seg.key);
-    head.querySelector('.tl-group-hint').textContent = body.hidden ? '点击展开' : '点击收起';
+    function updateGroupToggle() {
+      head.querySelector('.tl-group-hint').textContent = body.hidden ? '点击展开' : '点击收起';
+      if (isAndroid) head.setAttribute('aria-expanded', String(!body.hidden));
+    }
+    updateGroupToggle();
 
     head.addEventListener('click', () => {
       body.hidden = !body.hidden;
       if (body.hidden) expandedGroups.delete(seg.key);
       else expandedGroups.add(seg.key);
-      head.querySelector('.tl-group-hint').textContent = body.hidden ? '点击展开' : '点击收起';
+      updateGroupToggle();
+      if (isAndroid) onRender?.();
     });
 
     for (const view of seg.events) {

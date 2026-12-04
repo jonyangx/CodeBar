@@ -1,0 +1,9 @@
+/.generated/
+/.gradle/
+/.idea/
+/.kotlin/
+/local.properties
+/build/
+/app/build/
+/native/target/
+*.iml

@@ -1,4 +1,7 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
+use std::hash::BuildHasher;
+
+use serde_json::Value;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -23,6 +26,9 @@ pub fn now_millis() -> u64 {
 const RAW_FIELD_BUDGET_BYTES: usize = 32 * 1024;
 /// detail 字段预算（字符）。
 const DETAIL_BUDGET_CHARS: usize = 4096;
+const MAX_REMOTE_NARRATIVES: usize = 20;
+const MAX_REMOTE_NARRATIVE_CHARS: usize = 8_000;
+const MAX_REMOTE_NARRATIVE_IDS: usize = 1_024;
 
 /// 就地截断 raw 中指定字段：超限时替换为 {_truncated, original_bytes, preview}。
 fn cap_raw_field(raw: &mut serde_json::Value, field: &str) {
@@ -206,6 +212,7 @@ struct PendingWaiter {
 pub struct InnerState {
     pub sessions: HashMap<String, SessionRecord>,
     waiters: HashMap<String, PendingWaiter>,
+    remote_narrative_ids: HashMap<String, VecDeque<u64>>,
 }
 
 #[derive(Clone)]
@@ -230,6 +237,7 @@ impl AppState {
             inner: Arc::new(RwLock::new(InnerState {
                 sessions: HashMap::new(),
                 waiters: HashMap::new(),
+                remote_narrative_ids: HashMap::new(),
             })),
             tx,
             transcript: Arc::new(Mutex::new(crate::transcript::TranscriptTailer::new())),
@@ -304,21 +312,60 @@ impl AppState {
 
     /// Record a non-blocking hook event and return the created EventRecord.
     pub async fn record_event(&self, input: &HookInput) -> EventRecord {
+        let mut guard = self.inner.write().await;
+        self.record_event_locked(&mut guard, input)
+    }
+
+    pub(crate) async fn record_remote_event(&self, input: &HookInput, narratives: Option<Value>) {
+        let mut guard = self.inner.write().await;
+        if input.hook_event_name == "PreToolUse" && input.infer_agent_kind() == AgentKind::Claude {
+            if let Some(Value::Array(items)) = narratives {
+                for item in items.iter().take(MAX_REMOTE_NARRATIVES) {
+                    let (Some(id), Some(text)) = (
+                        item.get("id").and_then(Value::as_str),
+                        item.get("text").and_then(Value::as_str),
+                    ) else {
+                        continue;
+                    };
+                    let text = text.trim();
+                    if id.trim().is_empty() || text.is_empty() {
+                        continue;
+                    }
+                    // Hash client-controlled IDs so memory stays bounded independently of ID size.
+                    let id = guard.remote_narrative_ids.hasher().hash_one(id);
+                    let seen = guard.remote_narrative_ids.entry(input.session_id.clone()).or_default();
+                    if seen.contains(&id) {
+                        continue;
+                    }
+                    let text: String = text.chars().take(MAX_REMOTE_NARRATIVE_CHARS).collect();
+                    if let Some(mut narrative) = synthetic_narrative_input(input, &text) {
+                        narrative.client.get_or_insert_with(|| AgentKind::Claude.default_client_name().to_string());
+                        if seen.len() == MAX_REMOTE_NARRATIVE_IDS {
+                            seen.pop_front();
+                        }
+                        seen.push_back(id);
+                        self.record_event_locked(&mut guard, &narrative);
+                    }
+                }
+            }
+        }
+        self.record_event_locked(&mut guard, input);
+    }
+
+    fn record_event_locked(&self, guard: &mut InnerState, input: &HookInput) -> EventRecord {
         let now = now_millis();
         let event = build_event_record(input, now, None);
-
-        let mut guard = self.inner.write().await;
 
         // If SessionEnd / Pi session_shutdown arrives, cancel any pending waiters for this session
         if matches!(
             input.hook_event_name.as_str(),
             "SessionEnd" | "session_shutdown"
         ) {
-            cancel_session_waiters_locked(&mut guard, &input.session_id, now, "会话已结束", &self.tx);
+            cancel_session_waiters_locked(guard, &input.session_id, now, "会话已结束", &self.tx);
         }
 
         let is_new_session = !guard.sessions.contains_key(&input.session_id);
-        let session = ensure_session_locked(&mut guard, input, now);
+        let session = ensure_session_locked(guard, input, now);
 
         session.last_event_at = now;
         update_session_status_for_event(session, input);
@@ -326,12 +373,10 @@ impl AppState {
 
         if is_new_session {
             let view = session.to_view(now, self.config.dim_after_secs * 1000);
-            drop(guard);
             self.broadcast(RealtimeMessage::SessionUpdated { session: view });
         } else {
             let status = session.status;
             let current_tool = session.current_tool.clone();
-            drop(guard);
             self.broadcast(RealtimeMessage::EventAdded {
                 session_id: input.session_id.clone(),
                 event: event.clone(),
@@ -393,6 +438,10 @@ impl AppState {
         let (tx, rx) = oneshot::channel();
 
         let mut guard = self.inner.write().await;
+        // Shutdown publishes its flag before taking this lock to drain waiters.
+        if self.is_shutting_down() {
+            return (interaction_id, event_id, questions, rx);
+        }
         let is_new_session = !guard.sessions.contains_key(&input.session_id);
         let session = ensure_session_locked(&mut guard, input, now);
 
@@ -584,6 +633,7 @@ impl AppState {
         let mut guard = self.inner.write().await;
         cancel_session_waiters_locked(&mut guard, session_id, now, "会话已被手动移除", &self.tx);
         let removed = guard.sessions.remove(session_id).is_some();
+        guard.remote_narrative_ids.remove(session_id);
         drop(guard);
         if removed {
             self.broadcast(RealtimeMessage::SessionRemoved {
@@ -639,6 +689,7 @@ impl AppState {
 
             for sid in &removed_ids {
                 guard.sessions.remove(sid);
+                guard.remote_narrative_ids.remove(sid);
             }
         }
 

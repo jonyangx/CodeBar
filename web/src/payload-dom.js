@@ -21,8 +21,7 @@ function copyButton(label, getText) {
       setTimeout(() => { btn.textContent = label; }, 1500);
       return;
     }
-    await copyText(text);
-    btn.textContent = '✓ 已复制';
+    btn.textContent = await copyText(text) ? '✓ 已复制' : '✗ 复制失败';
     setTimeout(() => { btn.textContent = label; }, 1200);
   });
   return btn;

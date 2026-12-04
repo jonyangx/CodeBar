@@ -161,34 +161,47 @@ export function buildEventCardContent(view) {
 /**
  * 抽屉控制器。
  */
-export function createDrawer({ overlayEl, drawerEl }) {
-  let onClose = null;
-
+export function createDrawer({ overlayEl, drawerEl, dialog }) {
   function close() {
+    if (dialog) {
+      if (dialog.open) dialog.close();
+      return;
+    }
     drawerEl.classList.remove('open');
     overlayEl.classList.remove('show');
-    if (onClose) { onClose(); onClose = null; }
   }
 
-  overlayEl.addEventListener('click', close);
-  document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && drawerEl.classList.contains('open')) close();
-  });
+  if (!dialog) {
+    overlayEl.addEventListener('click', close);
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && drawerEl.classList.contains('open')) close();
+    });
+  }
+
+  function bindCloseButton(button) {
+    button.setAttribute('aria-label', '关闭事件详情');
+    if (dialog) button.autofocus = true;
+    button.addEventListener('click', close);
+  }
 
   function open(view) {
     drawerEl.innerHTML = '';
     try {
       const { wrap, closeBtn } = buildEventCardContent(view);
       drawerEl.appendChild(wrap);
-      closeBtn.addEventListener('click', close);
+      bindCloseButton(closeBtn);
     } catch (err) {
       // P0: 载荷畸形炸掉事件卡时降级为原始 JSON，抽屉仍可打开/关闭
       console.error('[card] 事件卡渲染失败，已降级:', err);
       renderFallbackCard(err, view);
     }
-    drawerEl.classList.add('open');
-    overlayEl.classList.add('show');
-    onClose = null;
+    if (dialog) {
+      dialog.showModal();
+      dialog.scrollTop = 0;
+    } else {
+      drawerEl.classList.add('open');
+      overlayEl.classList.add('show');
+    }
   }
 
   function renderFallbackCard(err, view) {
@@ -210,7 +223,7 @@ export function createDrawer({ overlayEl, drawerEl }) {
     }
     wrap.appendChild(pre);
     drawerEl.appendChild(wrap);
-    closeBtn.addEventListener('click', close);
+    bindCloseButton(closeBtn);
   }
 
   return { open, close };

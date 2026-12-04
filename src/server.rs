@@ -1,15 +1,17 @@
+pub mod mobile;
+
 use std::convert::Infallible;
 use std::time::Duration;
 
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::sse::{Event, KeepAlive, Sse};
-#[cfg(not(debug_assertions))]
+#[cfg(all(not(debug_assertions), not(target_os = "android")))]
 use axum::response::Html;
 use axum::response::IntoResponse;
-use axum::routing::{delete, get, post};
-use axum::{Json, Router};
-#[cfg(debug_assertions)]
+use axum::routing::{get, post};
+use axum::{Extension, Json, Router};
+#[cfg(all(debug_assertions, not(target_os = "android")))]
 use axum::{
     extract::Request,
     http::HeaderValue,
@@ -18,8 +20,9 @@ use axum::{
 };
 use futures_util::stream::{self, Stream};
 use serde::Serialize;
+#[cfg(not(target_os = "android"))]
 use tower_http::cors::{Any, CorsLayer};
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, not(target_os = "android")))]
 use tower_http::services::{ServeDir, ServeFile};
 
 use crate::protocol::{
@@ -31,10 +34,11 @@ use crate::state::{now_millis, AppState, InteractionStatus, SessionView};
 // Release builds embed the built page (Vite single-file output) so the binary
 // stays self-contained. Run `scripts/build.sh` (or `cd web && npm run build`)
 // before `cargo build --release`; the artifact must exist at compile time.
-#[cfg(not(debug_assertions))]
+#[cfg(all(not(debug_assertions), not(target_os = "android")))]
 const INDEX_HTML: &str = include_str!("../static/dist/index.html");
 
-/// Build the complete Axum router for Codebar.
+/// Build the complete Axum router for desktop Codebar.
+#[cfg(not(target_os = "android"))]
 pub fn build_router(state: AppState) -> Router {
     let cors = CorsLayer::new()
         .allow_origin(Any)
@@ -42,25 +46,34 @@ pub fn build_router(state: AppState) -> Router {
         .allow_headers(Any);
 
     index_router()
-        .route("/health", get(health_handler))
-        // Hook ingestion endpoints (primary + agent-specific + aliases)
+        .merge(hook_routes())
+        .merge(ui_routes())
+        .layer(cors)
+        .with_state(state)
+}
+
+fn hook_routes() -> Router<AppState> {
+    Router::new()
         .route("/hook", post(handle_hook))
         .route("/hook/claude", post(handle_claude_hook))
         .route("/hook/pi", post(handle_pi_hook))
         .route("/hooks", post(handle_hook))
         .route("/api/hook", post(handle_hook))
-        // User response endpoints (Web UI + cc-island compatible)
+}
+
+fn ui_routes() -> Router<AppState> {
+    Router::new()
+        .route("/health", get(health_handler))
         .route("/api/pending/:id/respond", post(handle_pending_respond))
         .route("/response", post(handle_compat_response))
-        // Session query & management API
         .route("/api/sessions", get(list_sessions_handler))
-        .route("/api/sessions/:id", get(get_session_handler))
-        .route("/api/sessions/:id", delete(delete_session_handler))
-        // Real-time SSE stream
+        .route("/api/sessions/:id", get(get_session_handler).delete(delete_session_handler))
         .route("/api/events", get(sse_events_handler))
-        .layer(cors)
-        .with_state(state)
 }
+
+/// Set by the embedded hook listener, whose clients run on another device.
+#[derive(Clone, Copy)]
+struct RemoteHook;
 
 /// Router fragment serving the web UI at `/`.
 ///
@@ -68,7 +81,7 @@ pub fn build_router(state: AppState) -> Router {
 /// refresh shows edits without recompiling (responses are sent with
 /// `Cache-Control: no-cache`). Release builds keep the compile-time embed so
 /// the binary is self-contained.
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, not(target_os = "android")))]
 fn index_router() -> Router<AppState> {
     let static_dir = concat!(env!("CARGO_MANIFEST_DIR"), "/static/dist");
     let index_path = concat!(env!("CARGO_MANIFEST_DIR"), "/static/dist/index.html");
@@ -78,14 +91,14 @@ fn index_router() -> Router<AppState> {
         .layer(middleware::from_fn(no_cache_layer))
 }
 
-#[cfg(not(debug_assertions))]
+#[cfg(all(not(debug_assertions), not(target_os = "android")))]
 fn index_router() -> Router<AppState> {
     Router::new().route("/", get(index_handler))
 }
 
 /// Debug-only middleware forcing browsers to revalidate static files on every
 /// request, avoiding heuristic caching of edited assets.
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, not(target_os = "android")))]
 async fn no_cache_layer(req: Request, next: Next) -> Response {
     let mut res = next.run(req).await;
     res.headers_mut()
@@ -93,7 +106,7 @@ async fn no_cache_layer(req: Request, next: Next) -> Response {
     res
 }
 
-#[cfg(not(debug_assertions))]
+#[cfg(all(not(debug_assertions), not(target_os = "android")))]
 async fn index_handler() -> Html<&'static str> {
     Html(INDEX_HTML)
 }
@@ -177,30 +190,33 @@ impl Drop for WaiterDropGuard {
 async fn handle_hook(
     State(state): State<AppState>,
     headers: HeaderMap,
+    remote: Option<Extension<RemoteHook>>,
     Json(mut input): Json<HookInput>,
 ) -> Json<HookOutput> {
     apply_client_hint(&mut input, &headers, None);
-    process_hook(state, input).await
+    process_hook(state, input, remote.is_some()).await
 }
 
 /// Handle incoming hook explicitly tagged as Claude CLI (`POST /hook/claude`).
 async fn handle_claude_hook(
     State(state): State<AppState>,
     headers: HeaderMap,
+    remote: Option<Extension<RemoteHook>>,
     Json(mut input): Json<HookInput>,
 ) -> Json<HookOutput> {
     apply_client_hint(&mut input, &headers, Some("claude-cli"));
-    process_hook(state, input).await
+    process_hook(state, input, remote.is_some()).await
 }
 
 /// Handle incoming hook explicitly tagged as Pi Agent CLI (`POST /hook/pi`).
 async fn handle_pi_hook(
     State(state): State<AppState>,
     headers: HeaderMap,
+    remote: Option<Extension<RemoteHook>>,
     Json(mut input): Json<HookInput>,
 ) -> Json<HookOutput> {
     apply_client_hint(&mut input, &headers, Some("pi-agent"));
-    process_hook(state, input).await
+    process_hook(state, input, remote.is_some()).await
 }
 
 fn apply_client_hint(input: &mut HookInput, headers: &HeaderMap, route_default: Option<&str>) {
@@ -227,7 +243,14 @@ fn apply_client_hint(input: &mut HookInput, headers: &HeaderMap, route_default: 
     }
 }
 
-async fn process_hook(state: AppState, input: HookInput) -> Json<HookOutput> {
+async fn process_hook(state: AppState, mut input: HookInput, remote: bool) -> Json<HookOutput> {
+    let remote_narratives = if remote {
+        input.extra.remove("transcript_path");
+        input.extra.remove("transcriptPath");
+        input.extra.remove("codebar_narratives")
+    } else {
+        None
+    };
     tracing::info!(
         session_id = %input.session_id,
         agent = ?input.infer_agent_kind(),
@@ -241,12 +264,16 @@ async fn process_hook(state: AppState, input: HookInput) -> Json<HookOutput> {
         // 优先级 3：PreToolUse 到达时，先落盘 transcript 增量叙事
         // （模型在发起本次工具调用前说的话），再记录工具事件，
         // 使时间线呈现「模型说 → 模型做」的叙事顺序。
-        if input.hook_event_name == "PreToolUse" {
-            for narrative in state.collect_narrative_inputs(&input).await {
-                state.record_event(&narrative).await;
+        if remote {
+            state.record_remote_event(&input, remote_narratives).await;
+        } else {
+            if input.hook_event_name == "PreToolUse" {
+                for narrative in state.collect_narrative_inputs(&input).await {
+                    state.record_event(&narrative).await;
+                }
             }
+            state.record_event(&input).await;
         }
-        state.record_event(&input).await;
         return Json(build_continue_output());
     }
 

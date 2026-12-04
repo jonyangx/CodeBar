@@ -1,0 +1,15 @@
+[package]
+name = "codebar-android"
+version = "0.2.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[lib]
+name = "codebar_android"
+crate-type = ["cdylib"]
+
+[dependencies]
+codebar = { path = "../.." }
+jni = { version = "0.21", default-features = false }
+tokio = { version = "1", features = ["rt-multi-thread"] }

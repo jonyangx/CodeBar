@@ -51,7 +51,7 @@ export function buildInteractionCard(ev, { serverNow }) {
       bodyHtml = `
         <div class="question-block">
           <div class="q-text">${escapeHtml(ev.summary)}</div>
-          ${isPending ? `<input type="text" class="text-input" data-custom-input="0" placeholder="请输入回复内容…" />` : ''}
+          ${isPending ? `<input type="text" class="text-input" data-custom-input="0" aria-label="回复内容" placeholder="请输入回复内容…" />` : ''}
         </div>
       `;
     } else {
@@ -80,7 +80,7 @@ export function buildInteractionCard(ev, { serverNow }) {
               <span class="q-text">${escapeHtml(q.question)}</span>
             </div>
             ${optionsHtml ? `<div class="options-grid">${optionsHtml}</div>` : ''}
-            ${isPending ? `<input type="text" class="text-input" data-custom-input="${qi}" placeholder="自定义回答（可选，填写后会附加或作为答案提交）" />` : ''}
+            ${isPending ? `<input type="text" class="text-input" data-custom-input="${qi}" aria-label="自定义回答（第 ${qi + 1} 题）" placeholder="自定义回答（可选，填写后会附加或作为答案提交）" />` : ''}
           </div>
         `;
       }).join('');
@@ -95,7 +95,7 @@ export function buildInteractionCard(ev, { serverNow }) {
         </div>
         ${p.details ? `<div class="perm-code">${escapeHtml(p.details)}</div>` : ''}
       </div>
-      ${isPending ? `<input type="text" class="text-input" data-perm-reason placeholder="备注或拒绝原因（可选）" />` : ''}
+      ${isPending ? `<input type="text" class="text-input" data-perm-reason aria-label="备注或拒绝原因（可选）" placeholder="备注或拒绝原因（可选）" />` : ''}
     `;
   }
 

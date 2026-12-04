@@ -45,20 +45,30 @@ export function fmtBytes(n) {
   return `${(n / 1024 / 1024).toFixed(2)} MB`;
 }
 
-export function copyText(text) {
-  if (navigator.clipboard?.writeText) {
-    return navigator.clipboard.writeText(text).catch(() => legacyCopy(text));
-  }
-  return Promise.resolve(legacyCopy(text));
-}
+export async function copyText(text) {
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch { /* Try the selection-based fallback when clipboard access is denied. */ }
 
-function legacyCopy(text) {
-  const ta = document.createElement('textarea');
-  ta.value = text;
-  ta.style.position = 'fixed';
-  ta.style.opacity = '0';
-  document.body.appendChild(ta);
-  ta.select();
-  try { document.execCommand('copy'); } catch { /* noop */ }
-  ta.remove();
+  const focused = document.activeElement;
+  // The page behind a modal dialog is inert, so select text inside the dialog.
+  const parent = focused?.closest('dialog[open]') || document.body;
+  const textarea = document.createElement('textarea');
+  textarea.value = text;
+  textarea.readOnly = true;
+  textarea.style.position = 'fixed';
+  textarea.style.opacity = '0';
+  parent.appendChild(textarea);
+  try {
+    textarea.select();
+    return document.execCommand('copy') === true;
+  } catch {
+    return false;
+  } finally {
+    textarea.remove();
+    focused?.focus({ preventScroll: true });
+  }
 }
