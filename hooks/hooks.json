@@ -4,7 +4,7 @@
     "SessionStart": [{
       "hooks": [{
         "type": "command",
-        "command": "/path/to/codebar/scripts/hook-forward.sh",
+        "command": "/Users/jon/opensource/codebar/scripts/hook-forward.sh",
         "timeout": 5
       }]
     }],
@@ -12,7 +12,7 @@
     "SessionEnd": [{
       "hooks": [{
         "type": "http",
-        "url": "http://127.0.0.1:17527/hook",
+        "url": "http://10.65.168.100:17527/hook",
         "timeout": 5
       }]
     }],
@@ -20,7 +20,7 @@
     "Stop": [{
       "hooks": [{
         "type": "http",
-        "url": "http://127.0.0.1:17527/hook",
+        "url": "http://10.65.168.100:17527/hook",
         "timeout": 5
       }]
     }],
@@ -28,7 +28,7 @@
     "PreToolUse": [{
       "hooks": [{
         "type": "http",
-        "url": "http://127.0.0.1:17527/hook",
+        "url": "http://10.65.168.100:17527/hook",
         "timeout": 5
       }]
     }],
@@ -36,7 +36,7 @@
     "PostToolUse": [{
       "hooks": [{
         "type": "http",
-        "url": "http://127.0.0.1:17527/hook",
+        "url": "http://10.65.168.100:17527/hook",
         "timeout": 5
       }]
     }],
@@ -44,7 +44,7 @@
     "PostToolUseFailure": [{
       "hooks": [{
         "type": "http",
-        "url": "http://127.0.0.1:17527/hook",
+        "url": "http://10.65.168.100:17527/hook",
         "timeout": 5
       }]
     }],
@@ -52,7 +52,7 @@
     "PermissionRequest": [{
       "hooks": [{
         "type": "http",
-        "url": "http://127.0.0.1:17527/hook",
+        "url": "http://10.65.168.100:17527/hook",
         "timeout": 300
       }]
     }],
@@ -60,7 +60,7 @@
     "Elicitation": [{
       "hooks": [{
         "type": "http",
-        "url": "http://127.0.0.1:17527/hook",
+        "url": "http://10.65.168.100:17527/hook",
         "timeout": 300
       }]
     }],
@@ -68,7 +68,7 @@
     "Notification": [{
       "hooks": [{
         "type": "http",
-        "url": "http://127.0.0.1:17527/hook",
+        "url": "http://10.65.168.100:17527/hook",
         "timeout": 300
       }]
     }],
@@ -76,7 +76,7 @@
     "PreCompact": [{
       "hooks": [{
         "type": "http",
-        "url": "http://127.0.0.1:17527/hook",
+        "url": "http://10.65.168.100:17527/hook",
         "timeout": 5
       }]
     }],
@@ -84,7 +84,7 @@
     "PostCompact": [{
       "hooks": [{
         "type": "http",
-        "url": "http://127.0.0.1:17527/hook",
+        "url": "http://10.65.168.100:17527/hook",
         "timeout": 5
       }]
     }],
@@ -92,7 +92,7 @@
     "UserPromptSubmit": [{
       "hooks": [{
         "type": "http",
-        "url": "http://127.0.0.1:17527/hook",
+        "url": "http://10.65.168.100:17527/hook",
         "timeout": 5
       }]
     }],
@@ -100,7 +100,7 @@
     "SubagentStart": [{
       "hooks": [{
         "type": "http",
-        "url": "http://127.0.0.1:17527/hook",
+        "url": "http://10.65.168.100:17527/hook",
         "timeout": 5
       }]
     }],
@@ -108,7 +108,7 @@
     "SubagentStop": [{
       "hooks": [{
         "type": "http",
-        "url": "http://127.0.0.1:17527/hook",
+        "url": "http://10.65.168.100:17527/hook",
         "timeout": 5
       }]
     }]
