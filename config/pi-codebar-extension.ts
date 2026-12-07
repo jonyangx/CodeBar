@@ -30,6 +30,16 @@ const PASSIVE_EVENTS = [
   "model_select",
 ] as const;
 
+/** 服务端 HookOutput（camelCase）中扩展用到的判定字段 */
+interface CodebarHookResponse {
+  continue?: boolean;
+  decision?: string;
+  reason?: string;
+  hookSpecificOutput?: {
+    decision?: { behavior?: string; message?: string };
+  };
+}
+
 function resolveSessionId(ctx: any): string {
   return (
     ctx?.sessionManager?.getSessionId?.() ||
@@ -40,20 +50,20 @@ function resolveSessionId(ctx: any): string {
 
 async function postToCodebar(
   eventName: string,
-  event: Record<string, any>,
+  event: Record<string, unknown>,
   ctx: any,
   timeoutMs: number,
-  extra: Record<string, any> = {}
-): Promise<Record<string, any> | null> {
+  extra: Record<string, unknown> = {}
+): Promise<CodebarHookResponse | null> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const payload = {
+      ...sanitizeEvent(event),
       session_id: resolveSessionId(ctx),
       hook_event_name: eventName,
       client: "pi-agent",
       cwd: ctx?.cwd || process.cwd(),
-      ...(event || {}),
       ...extra,
     };
     const resp = await fetch(HOOK_URL, {
@@ -67,12 +77,36 @@ async function postToCodebar(
       signal: controller.signal,
     });
     if (!resp.ok) return null;
-    return (await resp.json()) as Record<string, any>;
+    return (await resp.json()) as CodebarHookResponse;
   } catch {
     return null;
   } finally {
     clearTimeout(timer);
   }
+}
+
+/**
+ * 服务端 HookInput 把 type / event / hook_event 定义为 hook_event_name 的 serde alias：
+ * pi 原生事件自带 "type" 字段，若原样透传会与追加的 hook_event_name 撞成
+ * duplicate field，服务端直接 422 拒收（JS 层覆盖键解决不了 serde alias 碰撞）。
+ * 另外 message / error 在 pi 事件里可能是对象，服务端字段是 Option<String>。
+ */
+function sanitizeEvent(event: Record<string, unknown> | undefined | null): Record<string, unknown> {
+  if (!event) return {};
+  const clean: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(event)) {
+    if (key === "type" || key === "event" || key === "hook_event") continue;
+    if ((key === "message" || key === "error") && value !== null && typeof value === "object") {
+      try {
+        clean[key] = JSON.stringify(value).slice(0, 2000);
+      } catch {
+        continue; // 循环引用等极端情况直接丢弃该字段
+      }
+      continue;
+    }
+    clean[key] = value;
+  }
+  return clean;
 }
 
 export default function codebarExtension(pi: any) {
