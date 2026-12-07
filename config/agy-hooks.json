@@ -1,0 +1,57 @@
+{
+  "codebar": {
+    "enabled": true,
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "/Users/jon/opensource/codebar/scripts/agy-hook-forward.sh",
+        "timeout": 8
+      }
+    ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "/Users/jon/opensource/codebar/scripts/agy-hook-forward.sh",
+        "timeout": 8
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/Users/jon/opensource/codebar/scripts/agy-hook-forward.sh",
+            "timeout": 315
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/Users/jon/opensource/codebar/scripts/agy-hook-forward.sh",
+            "timeout": 8
+          }
+        ]
+      }
+    ],
+    "PostInvocation": [
+      {
+        "type": "command",
+        "command": "/Users/jon/opensource/codebar/scripts/agy-hook-forward.sh",
+        "timeout": 8
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "/Users/jon/opensource/codebar/scripts/agy-hook-forward.sh",
+        "timeout": 8
+      }
+    ]
+  }
+}

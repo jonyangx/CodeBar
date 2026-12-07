@@ -25,10 +25,7 @@ use tower_http::cors::{Any, CorsLayer};
 #[cfg(all(debug_assertions, not(target_os = "android")))]
 use tower_http::services::{ServeDir, ServeFile};
 
-use crate::protocol::{
-    build_continue_output, build_hook_output, build_timeout_output, HookInput, HookOutput,
-    UserResponsePayload,
-};
+use crate::protocol::{HookInput, HookResponse, UserResponsePayload};
 use crate::state::{now_millis, AppState, InteractionStatus, SessionView};
 
 // Release builds embed the built page (Vite single-file output) so the binary
@@ -57,6 +54,7 @@ fn hook_routes() -> Router<AppState> {
         .route("/hook", post(handle_hook))
         .route("/hook/claude", post(handle_claude_hook))
         .route("/hook/pi", post(handle_pi_hook))
+        .route("/hook/agy", post(handle_agy_hook))
         .route("/hooks", post(handle_hook))
         .route("/api/hook", post(handle_hook))
 }
@@ -186,13 +184,13 @@ impl Drop for WaiterDropGuard {
     }
 }
 
-/// Handle incoming hook POST JSON from Claude CLI / Pi Agent CLI.
+/// Handle incoming hook POST JSON from Claude CLI / Pi Agent CLI / Antigravity (AGY).
 async fn handle_hook(
     State(state): State<AppState>,
     headers: HeaderMap,
     remote: Option<Extension<RemoteHook>>,
     Json(mut input): Json<HookInput>,
-) -> Json<HookOutput> {
+) -> Json<HookResponse> {
     apply_client_hint(&mut input, &headers, None);
     process_hook(state, input, remote.is_some()).await
 }
@@ -203,7 +201,7 @@ async fn handle_claude_hook(
     headers: HeaderMap,
     remote: Option<Extension<RemoteHook>>,
     Json(mut input): Json<HookInput>,
-) -> Json<HookOutput> {
+) -> Json<HookResponse> {
     apply_client_hint(&mut input, &headers, Some("claude-cli"));
     process_hook(state, input, remote.is_some()).await
 }
@@ -214,8 +212,19 @@ async fn handle_pi_hook(
     headers: HeaderMap,
     remote: Option<Extension<RemoteHook>>,
     Json(mut input): Json<HookInput>,
-) -> Json<HookOutput> {
+) -> Json<HookResponse> {
     apply_client_hint(&mut input, &headers, Some("pi-agent"));
+    process_hook(state, input, remote.is_some()).await
+}
+
+/// Handle incoming hook explicitly tagged as Antigravity (AGY) (`POST /hook/agy`).
+async fn handle_agy_hook(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    remote: Option<Extension<RemoteHook>>,
+    Json(mut input): Json<HookInput>,
+) -> Json<HookResponse> {
+    apply_client_hint(&mut input, &headers, Some("agy-cli"));
     process_hook(state, input, remote.is_some()).await
 }
 
@@ -243,7 +252,7 @@ fn apply_client_hint(input: &mut HookInput, headers: &HeaderMap, route_default: 
     }
 }
 
-async fn process_hook(state: AppState, mut input: HookInput, remote: bool) -> Json<HookOutput> {
+async fn process_hook(state: AppState, mut input: HookInput, remote: bool) -> Json<HookResponse> {
     let remote_narratives = if remote {
         input.extra.remove("transcript_path");
         input.extra.remove("transcriptPath");
@@ -274,7 +283,7 @@ async fn process_hook(state: AppState, mut input: HookInput, remote: bool) -> Js
             }
             state.record_event(&input).await;
         }
-        return Json(build_continue_output());
+        return Json(HookResponse::continue_for(&input));
     }
 
     if state.is_shutting_down() {
@@ -283,7 +292,7 @@ async fn process_hook(state: AppState, mut input: HookInput, remote: bool) -> Js
             event = %input.hook_event_name,
             "Server is shutting down; failing open on blocking hook"
         );
-        return Json(build_continue_output());
+        return Json(HookResponse::continue_for(&input));
     }
 
     let timeout_secs = state.config.wait_timeout_secs;
@@ -300,11 +309,11 @@ async fn process_hook(state: AppState, mut input: HookInput, remote: bool) -> Js
     match tokio::time::timeout(Duration::from_secs(timeout_secs), rx).await {
         Ok(Ok(response)) => {
             guard.disarm();
-            let output = build_hook_output(&input, &questions, &response);
+            let output = HookResponse::for_user_response(&input, &questions, &response);
             tracing::info!(
                 session_id = %input.session_id,
                 interaction_id = %interaction_id,
-                continue_exec = output.continue_exec,
+                continue_exec = output.is_continue(),
                 "User confirmed; resuming hook response"
             );
             Json(output)
@@ -317,7 +326,7 @@ async fn process_hook(state: AppState, mut input: HookInput, remote: bool) -> Js
                 interaction_id = %interaction_id,
                 "Waiting interaction cancelled"
             );
-            Json(build_continue_output())
+            Json(HookResponse::continue_for(&input))
         }
         Err(_) => {
             guard.disarm();
@@ -334,7 +343,7 @@ async fn process_hook(state: AppState, mut input: HookInput, remote: bool) -> Js
                 timeout_secs = timeout_secs,
                 "Waiting interaction timed out"
             );
-            Json(build_timeout_output(&input.hook_event_name, timeout_secs))
+            Json(HookResponse::timeout_for(&input, timeout_secs))
         }
     }
 }

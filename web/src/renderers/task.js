@@ -4,10 +4,14 @@ import { h, textEl, kvRow, codeBlock } from '../ui.js';
 import { capText } from '../util.js';
 
 export function renderTask(view) {
-  const input = view.raw?.tool_input || {};
-  const agentType = input.subagent_type || view.raw?.agent_type;
-  const prompt = typeof input.prompt === 'string' ? input.prompt : (view.raw?.prompt ?? null);
-  const description = input.description;
+  const input = view.raw?.tool_input || view.raw?.toolCall?.args || {};
+  const agentType = input.subagent_type || input.TypeName || input.Name || view.raw?.agent_type;
+  const prompt = typeof input.prompt === 'string'
+    ? input.prompt
+    : typeof input.Prompt === 'string'
+      ? input.Prompt
+      : (view.raw?.prompt ?? null);
+  const description = input.description || input.Description || input.Role;
   if (agentType == null && prompt == null && description == null) return null;
 
   const el = h('div', 'tool-body');
@@ -38,13 +42,15 @@ export function renderTask(view) {
 }
 
 export function renderWeb(view) {
-  const input = view.raw?.tool_input || {};
-  const primary = input.url || input.query || null;
+  const input = view.raw?.tool_input || view.raw?.toolCall?.args || {};
+  const url = input.url || input.Url || null;
+  const primary = url || input.query || input.Query || null;
   if (primary == null) return null;
   const el = h('div', 'tool-body');
-  const label = input.url ? 'URL' : '查询';
+  const label = url ? 'URL' : '查询';
   el.appendChild(kvRow(label, String(primary)));
   if (input.prompt) el.appendChild(kvRow('提取要求', String(input.prompt)));
+  if (input.domain) el.appendChild(kvRow('优先域名', String(input.domain)));
   if (input.allowed_domains?.length) el.appendChild(kvRow('限定域名', input.allowed_domains.join(', ')));
   if (input.blocked_domains?.length) el.appendChild(kvRow('排除域名', input.blocked_domains.join(', ')));
   return el;

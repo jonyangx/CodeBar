@@ -48,6 +48,18 @@ fn cap_raw_field(raw: &mut serde_json::Value, field: &str) {
     }
 }
 
+/// 截断 AGY `toolCall.args`（保留 `id` / `name` 完整，仅在 `args` 超限时截断）。
+fn cap_tool_call_args(raw: &mut serde_json::Value, field: &str) {
+    let Some(tc) = raw.as_object_mut().and_then(|o| o.get_mut(field)) else {
+        return;
+    };
+    if tc.is_object() {
+        cap_raw_field(tc, "args");
+    } else {
+        cap_raw_field(raw, field);
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SessionStatus {
@@ -318,7 +330,10 @@ impl AppState {
 
     pub(crate) async fn record_remote_event(&self, input: &HookInput, narratives: Option<Value>) {
         let mut guard = self.inner.write().await;
-        if input.hook_event_name == "PreToolUse" && input.infer_agent_kind() == AgentKind::Claude {
+        let agent_kind = input.infer_agent_kind();
+        if input.hook_event_name == "PreToolUse"
+            && matches!(agent_kind, AgentKind::Claude | AgentKind::Agy)
+        {
             if let Some(Value::Array(items)) = narratives {
                 for item in items.iter().take(MAX_REMOTE_NARRATIVES) {
                     let (Some(id), Some(text)) = (
@@ -339,7 +354,9 @@ impl AppState {
                     }
                     let text: String = text.chars().take(MAX_REMOTE_NARRATIVE_CHARS).collect();
                     if let Some(mut narrative) = synthetic_narrative_input(input, &text) {
-                        narrative.client.get_or_insert_with(|| AgentKind::Claude.default_client_name().to_string());
+                        narrative
+                            .client
+                            .get_or_insert_with(|| agent_kind.default_client_name().to_string());
                         if seen.len() == MAX_REMOTE_NARRATIVE_IDS {
                             seen.pop_front();
                         }
@@ -821,7 +838,12 @@ fn update_session_status_for_event(session: &mut SessionRecord, input: &HookInpu
             session.status = SessionStatus::Ended;
             session.current_tool = None;
         }
-        "UserPromptSubmit" | "input" | "before_agent_start" | "agent_start" | "turn_start" => {
+        "UserPromptSubmit"
+        | "PreInvocation"
+        | "input"
+        | "before_agent_start"
+        | "agent_start"
+        | "turn_start" => {
             session.status = SessionStatus::Working;
             session.current_tool = None;
         }
@@ -833,7 +855,7 @@ fn update_session_status_for_event(session: &mut SessionRecord, input: &HookInpu
             session.status = SessionStatus::Working;
             session.current_tool = Some("bash".to_string());
         }
-        "PostToolUse" | "PostToolUseFailure" | "tool_result" => {
+        "PostToolUse" | "PostToolUseFailure" | "PostInvocation" | "tool_result" => {
             session.status = SessionStatus::Active;
             session.current_tool = None;
         }
@@ -867,6 +889,8 @@ fn build_event_record(
     let mut raw = serde_json::to_value(input).unwrap_or(serde_json::Value::Null);
     cap_raw_field(&mut raw, "tool_response");
     cap_raw_field(&mut raw, "tool_input");
+    cap_tool_call_args(&mut raw, "toolCall");
+    cap_tool_call_args(&mut raw, "tool_call");
 
     EventRecord {
         id: Uuid::new_v4().to_string(),
@@ -886,14 +910,39 @@ fn build_event_record(
 fn extract_event_detail(input: &HookInput) -> Option<String> {
     match input.hook_event_name.as_str() {
         "UserPromptSubmit" | "input" | "before_agent_start" => input.extract_prompt(),
+        "PreInvocation" => input
+            .extract_agy_last_user_input()
+            .or_else(|| input.extract_model_name()),
+        "PostInvocation" => input.extract_model_name(),
         "PreToolUse" | "tool_call" => input.tool_input.as_ref().and_then(|ti| {
-            ti.get("command")
-                .or_else(|| ti.get("file_path"))
-                .or_else(|| ti.get("path"))
-                .or_else(|| ti.get("pattern"))
-                .and_then(|v| v.as_str())
-                .map(|s| s.to_string())
-                .or_else(|| serde_json::to_string_pretty(ti).ok())
+            [
+                "command",
+                "CommandLine",
+                "file_path",
+                "path",
+                "Path",
+                "TargetFile",
+                "AbsolutePath",
+                "DirectoryPath",
+                "SearchPath",
+                "SearchDirectory",
+                "pattern",
+                "Pattern",
+                "query",
+                "Query",
+                "url",
+                "Url",
+                "toolSummary",
+                "Description",
+            ]
+            .iter()
+            .find_map(|k| {
+                ti.get(*k)
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.trim().is_empty())
+                    .map(|s| s.to_string())
+            })
+            .or_else(|| serde_json::to_string_pretty(ti).ok())
         }),
         "PostToolUse" | "tool_result" => input
             .extract_pi_content()
@@ -915,6 +964,10 @@ fn extract_event_detail(input: &HookInput) -> Option<String> {
                 .as_ref()
                 .and_then(|tr| serde_json::to_string_pretty(tr).ok())
         }),
+        "Stop" => input
+            .error
+            .clone()
+            .or_else(|| input.extract_assistant_message()),
         "user_bash" => input
             .extra
             .get("command")

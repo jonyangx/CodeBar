@@ -5,24 +5,37 @@ import { budgetInfo } from '../payload.js';
 import { capText } from '../util.js';
 
 export function renderRead(view) {
-  const input = view.raw?.tool_input || {};
-  const path = typeof input.file_path === 'string' ? input.file_path : null;
+  const input = view.raw?.tool_input || view.raw?.toolCall?.args || {};
+  const path = typeof input.file_path === 'string'
+    ? input.file_path
+    : typeof input.Path === 'string'
+      ? input.Path
+      : typeof input.AbsolutePath === 'string'
+        ? input.AbsolutePath
+        : typeof input.DirectoryPath === 'string'
+          ? input.DirectoryPath
+          : null;
   if (!path) return null;
   const el = h('div', 'tool-body');
   el.appendChild(kvRow('文件', path));
-  if (input.offset != null) el.appendChild(kvRow('起始行', String(input.offset)));
+  const start = input.offset ?? input.StartLine;
+  if (start != null) el.appendChild(kvRow('起始行', String(start)));
   if (input.limit != null) el.appendChild(kvRow('读取行数', String(input.limit)));
+  if (input.EndLine != null) el.appendChild(kvRow('结束行', String(input.EndLine)));
   return el;
 }
 
 export function renderGrep(view) {
-  const input = view.raw?.tool_input || {};
-  const pattern = input.pattern ?? input.query;
+  const input = view.raw?.tool_input || view.raw?.toolCall?.args || {};
+  const pattern = input.pattern ?? input.Pattern ?? input.query ?? input.Query;
   if (pattern == null) return null;
   const el = h('div', 'tool-body');
-  el.appendChild(codeBlock(String(pattern), 'bash', view.toolName === 'Glob' ? 'Glob 模式' : '匹配模式'));
-  if (input.path) el.appendChild(kvRow('范围', String(input.path)));
-  if (input.glob) el.appendChild(kvRow('文件过滤', String(input.glob)));
+  const isGlob = view.toolName === 'Glob' || view.toolName === 'find_by_name';
+  el.appendChild(codeBlock(String(pattern), 'bash', isGlob ? 'Glob 模式' : '匹配模式'));
+  const scope = input.path || input.SearchPath || input.SearchDirectory;
+  if (scope) el.appendChild(kvRow('范围', String(scope)));
+  const glob = input.glob || (Array.isArray(input.Includes) ? input.Includes.join(', ') : input.Includes);
+  if (glob) el.appendChild(kvRow('文件过滤', String(glob)));
   if (input.output_mode) el.appendChild(kvRow('输出模式', String(input.output_mode)));
 
   // 命中列表（FR-2.2 Grep）: PostToolUse 的 tool_response 内容按行呈现

@@ -86,8 +86,9 @@ function valueWithBudget(el, info) {
 }
 
 function readMdDefault(view) {
-  // AC-10: file_path 以 .md 结尾的 Read 结果默认按 Markdown
-  const p = view.raw?.tool_input?.file_path;
+  // AC-10: file_path / Path 以 .md 结尾的 Read / read_file 结果默认按 Markdown
+  const ti = view.raw?.tool_input || view.raw?.toolCall?.args || {};
+  const p = ti.file_path || ti.Path || ti.AbsolutePath;
   return view.toolKey === 'read' && typeof p === 'string' && p.toLowerCase().endsWith('.md');
 }
 

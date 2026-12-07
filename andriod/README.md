@@ -22,12 +22,12 @@ cd andriod
 ## 获取 Hook 地址
 
 1. 打开 CodeBar Android，确认监听端口并启动服务。默认端口为 `17527`。
-2. 从应用复制 LAN Hook 地址。Claude 使用 `/hook/claude`，Pi 使用同一地址与端口的 `/hook/pi`。例如 `http://192.168.1.42:17527/hook/claude`。
+2. 从应用复制 LAN Hook 地址。Claude 使用 `/hook/claude`，Pi 使用 `/hook/pi`，Antigravity (AGY) 使用 `/hook/agy`。例如 `http://192.168.1.42:17527/hook/claude`。
 3. 保持服务运行，直接发送 HTTP 请求，或按下方步骤配置 Claude Code 和 Pi。换网导致手机地址变化时，更新发送端的 URL。
 
 ## 直接发送 HTTP Hook
 
-任何 HTTP 客户端都可向手机的 `/hook/claude` 或 `/hook/pi` 发送 `POST`，请求体为 Hook JSON，无需请求头或令牌。
+任何 HTTP 客户端都可向手机的 `/hook/claude`、`/hook/pi` 或 `/hook/agy` 发送 `POST`，请求体为 Hook JSON，无需请求头或令牌。
 
 用 Bash 或 Zsh 运行下面的命令可发送一个 Claude 测试事件。替换为应用显示的 URL。HTTP 2xx 表示接收成功，应用中会出现 `android-hook-smoke` 会话。
 
@@ -72,6 +72,18 @@ curl --noproxy '*' --connect-timeout 2 --max-time 5 --include \
 
 3. 检查应用中是否出现 Pi 会话。扩展继续使用已有的 `CODEBAR_BLOCK_DANGEROUS` 选项和审批逻辑。`CODEBAR_HOOK_TOKEN` 为空时会省略 Authorization 请求头，可继续接入现有桌面服务。
 
+## Antigravity (AGY)
+
+1. 创建 AGY 专用私有连接文件（`0600` 权限），将 `url` 指向手机的 `/hook/agy`（例如 `http://192.168.1.42:17527/hook/agy`），若开启了令牌鉴权一并填入 `token`（无鉴权时 `token` 可留空字符串 `""`）：
+
+   ```sh
+   mkdir -p "$HOME/.config/codebar"
+   install -m 600 andriod/hooks/connection.example.json "$HOME/.config/codebar/android-agy-hook.json"
+   ```
+
+2. 参考 [AGY Hook 示例](hooks/agy-hooks.example.json) 合并到 `~/.gemini/config/hooks.json` 或项目的 `.agents/hooks.json`，并将脚本路径替换为本机绝对路径。
+3. 转发脚本 [agy-forward.py](hooks/agy-forward.py) 会在 `PreToolUse` 时增量读取 AGY `transcript.jsonl` 中的 `PLANNER_RESPONSE` 文本并附带 `codebar_narratives`；开启 `CODEBAR_BLOCK_DANGEROUS=1` 或 `CODEBAR_AGY_BLOCK_TOOLS` 时可直接在手机上审批危险工具调用。网络异常或服务停止时自动输出合法 AGY JSON 并正常退出。
+
 ## 排查连接
 
 - 在电脑上直接运行以下测试。它使用上文的 Claude 连接文件，在 Android 中会生成一个 `android-hook-smoke` 测试会话。成功时终端会输出 Hook 响应。
@@ -90,6 +102,7 @@ curl --noproxy '*' --connect-timeout 2 --max-time 5 --include \
 
 ```sh
 python3 -I -B -m unittest discover -s andriod/hooks -p 'test_claude_forward.py'
+python3 -I -B -m unittest discover -s andriod/hooks -p 'test_agy_forward.py'
 node --test andriod/hooks/test-pi-extension.mjs
 ```
 

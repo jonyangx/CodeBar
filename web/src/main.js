@@ -167,8 +167,9 @@ function scrollTimelineToEdge(edge) {
 
 /* ---- 会话工具（移植） ---- */
 function detectAgentType(s) {
-  if (s && (s.agent_type === 'claude' || s.agent_type === 'pi')) return s.agent_type;
+  if (s && (s.agent_type === 'claude' || s.agent_type === 'pi' || s.agent_type === 'agy')) return s.agent_type;
   const c = String((s && s.client) || '').toLowerCase();
+  if (c === 'agy' || c.startsWith('agy-') || c.startsWith('agy_') || c.includes('antigravity')) return 'agy';
   if (c === 'pi' || c.startsWith('pi-') || c.includes('pi-agent') || c.includes('pi_agent')) return 'pi';
   if (c.includes('claude')) return 'claude';
   return 'unknown';
@@ -178,6 +179,7 @@ function renderAgentBadge(s) {
   const kind = detectAgentType(s);
   if (kind === 'claude') return `<span class="badge badge-claude">Claude</span>`;
   if (kind === 'pi') return `<span class="badge badge-pi">Pi Agent</span>`;
+  if (kind === 'agy') return `<span class="badge badge-agy">AGY</span>`;
   return `<span class="badge badge-client">${escapeHtml((s && s.client) || 'cli')}</span>`;
 }
 
@@ -389,7 +391,7 @@ function renderSidebar() {
     const dim = isSessionDimmed(s);
     const cls = [
       'rail-dot',
-      kind === 'pi' ? 'pi' : kind === 'claude' ? 'claude' : 'unknown',
+      kind === 'pi' ? 'pi' : kind === 'claude' ? 'claude' : kind === 'agy' ? 'agy' : 'unknown',
       s.session_id === state.selectedId ? 'active' : '',
       pending > 0 ? 'pending' : (dim ? 'dim' : ''),
     ].filter(Boolean).join(' ');
@@ -410,7 +412,7 @@ function renderSidebar() {
     const dimmed = isSessionDimmed(s);
     const active = s.session_id === state.selectedId;
     const kind = detectAgentType(s);
-    const agentCls = kind === 'claude' ? 'agent-claude' : kind === 'pi' ? 'agent-pi' : '';
+    const agentCls = kind === 'claude' ? 'agent-claude' : kind === 'pi' ? 'agent-pi' : kind === 'agy' ? 'agent-agy' : '';
     const dotClass = pending > 0 ? 'warn' : dimmed ? 'dim' : (s.status === 'ended' ? 'dim' : 'ok');
     const idleSecs = Math.max(0, (serverNow() - s.last_event_at) / 1000);
     const remainDelete = Math.max(0, state.expireAfterSecs - idleSecs);

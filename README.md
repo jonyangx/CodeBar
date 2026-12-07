@@ -1,13 +1,13 @@
 # Codebar
 
-基于 Rust 构建的轻量级 HTTP Web Server，可运行在 Linux / macOS 上，用于接收 **Claude CLI** / **Pi Agent CLI** 通过 Hooks（HTTP + JSON）推送的本地 Session 与处理事件日志，并在浏览器中以实时气泡流和交互确认卡片的方式进行可视化监控与审批交互。
+基于 Rust 构建的轻量级 HTTP Web Server，可运行在 Linux / macOS 上，用于接收 **Claude CLI** / **Pi Agent CLI** / **Antigravity (AGY)** 通过 Hooks（HTTP + JSON / Command Hook）推送的本地 Session 与处理事件日志，并在浏览器中以实时气泡流和交互确认卡片的方式进行可视化监控与审批交互。
 
 ---
 
 ## 核心特性
 
 - **轻量单二进制部署**：纯 Rust + Axum 实现，前端静态页面内嵌在可执行文件中，零外部运行时依赖，适合直接部署到 Linux 服务器或本地开发机。
-- **兼容 Claude CLI / Pi Agent CLI Hook 协议**：协议参考 `cc-island` (`hook_handler.rs`) 与 Claude Code Hooks 规范，兼容 `SessionStart`、`UserPromptSubmit`、`PreToolUse`、`PostToolUse`、`PostToolUseFailure`、`PermissionRequest`、`Elicitation`、`Notification`、`SubagentStart/Stop`、`PreCompact/PostCompact`、`Stop`、`SessionEnd` 及自定义事件。
+- **兼容 Claude CLI / Pi Agent CLI / Antigravity (AGY) Hook 协议**：协议兼容 Claude Code Hooks 规范、Pi Agent 原生事件及 Antigravity (`agy`) protojson 生命周期钩子（`SessionStart`、`PreInvocation`、`PreToolUse`、`PostToolUse`、`PostInvocation`、`Stop`），服务端按来源自动区分并输出对应规范的响应载荷。
 - **分 Session 实时事件流（三层呈现）**：通过 SSE（Server-Sent Events）实时推送，按 Session 以结构化时间线展示事件（时间 · 色标 · tool · 摘要 · 状态徽标），连续同类事件自动折叠，支持组合过滤器（只看 deny/block、tool 名称、路径/命令关键词、时间范围）；点击任意一行打开事件卡——决策区置顶（allow/deny/ask + 原因）、按 tool 类型定制主体（Bash 命令高亮、Edit 行级 diff、Grep 命中列表、mcp 参数表）、超长 `tool_response` 默认折叠并可一键复制原始 JSON / 等价 jq 命令、Markdown 内容按排版渲染（可切换原文）。
 - **工具调用配对与模型叙事（可读性增强）**：
   - 同一次工具调用的 `PreToolUse` 与 `PostToolUse` / `PostToolUseFailure` 凭 `tool_use_id`（Pi 为 `toolCallId`）**合并为单行**：执行中以 `RUN` 徽标脉冲显示，回填后切换为完成 / ERROR / 决策徽标，事件卡内合并展示 Post 的 `tool_response`（借鉴 ccglass 的 agent-loop 配对思路）；
@@ -46,7 +46,8 @@ codebar/
 ├── config/
 │   ├── claude-hooks.json        # Claude Code CLI Hooks 完整配置模板
 │   ├── pi-hooks.json            # Pi Agent CLI Hooks 完整配置模板
-│   └── pi-codebar-extension.ts  # Pi Agent 原生 TypeScript Extension 桥接脚本
+│   ├── pi-codebar-extension.ts  # Pi Agent 原生 TypeScript Extension 桥接脚本
+│   └── agy-hooks.json           # Antigravity (AGY) hooks.json 完整配置模板
 ├── hooks/
 │   └── hooks.json     # 参考 cc-island 制作的 Hooks 配置模板
 ├── scripts/
@@ -55,9 +56,11 @@ codebar/
 │   ├── start.sh             # 启动脚本
 │   ├── stop.sh              # 停止脚本
 │   ├── restart.sh           # 重启脚本
-│   ├── hook-forward.sh      # Command Hook 转发脚本（后端停止时仅警告不中断，始终 exit 0）
+│   ├── hook-forward.sh      # 通用 Command Hook 转发脚本（Claude/Pi/AGY，fail-open 始终 exit 0）
+│   ├── agy-hook-forward.sh  # Antigravity (AGY) 专用 Command Hook 转发与危险命令审批脚本
 │   ├── demo-generator.py    # Claude CLI & 混合场景仿真数据生成器
-│   └── pi-demo-generator.py # Pi Agent 专用原生事件仿真发生器
+│   ├── pi-demo-generator.py # Pi Agent 专用原生事件仿真发生器
+│   └── agy-demo-generator.py # Antigravity (AGY) 专用原生事件仿真发生器
 └── tests/
     └── integration_test.rs # 端到端集成测试
 ```
@@ -298,17 +301,41 @@ http://<服务器IP或localhost>:17527
   - 服务端原生兼容 Pi 事件字段别名（`sessionId`、`event`/`type`、`toolName`、`input`、`result`/`details`、`content` 文本块数组、`isError`、`text`），即便直接推送到 `/hook` 也能自动识别为 `agent_type: "pi"`。
   - 在 `tool_call`（`toolName` 为 `ask_user`/`AskUserQuestion` 或设置 `"blocking": true`）、`ask_user`、`permission_request` 事件下自动挂起 HTTP 请求并在页面渲染确认卡片。
 
-### 3. `scripts/hook-forward.sh` 容错与环境变量说明
+### 3. Antigravity (`agy`) 接入
 
-`scripts/hook-forward.sh` 采用 **fail-open（失败放行）** 策略：当后端 Codebar 服务已停止、网络不可达或返回非 2xx 状态码时，仅向 `stderr` 输出 `[codebar][WARN] ...` 警告日志并始终以 `exit 0` 退出，**不会报错或中断** Claude CLI / Pi Agent CLI 的正常执行流程。
+仓库内置了完整的 Antigravity (`agy`) 接入配置与专用转发脚本，推送后 Session 会自动标记为 **AGY**（青色标识，与橙色 **Claude**、紫色 **Pi Agent** 区分）：
+
+- **配置文件**：[config/agy-hooks.json](config/agy-hooks.json) 遵循 AGY `hooks.json` 规范，覆盖全部 6 类生命周期事件（扁平结构的 `SessionStart`、`PreInvocation`、`PostInvocation`、`Stop`，以及带 `"matcher": "*"` 分组结构的 `PreToolUse`、`PostToolUse`）。
+  - 项目级接入：复制到项目的 `.agents/hooks.json`（或合并其中的 `"codebar"` 键）；
+  - 全局接入：复制到 `~/.gemini/config/hooks.json`（或合并 `"codebar"` 键）。
+- **专用转发脚本**：[scripts/agy-hook-forward.sh](scripts/agy-hook-forward.sh)
+  - 自动推送到 `POST /hook/agy` 并携带 `X-Codebar-Client: agy-cli`（可选 `CODEBAR_HOOK_TOKEN` Bearer 令牌）；
+  - **AGY 协议原生响应**：服务端对 AGY 会话按 protojson 契约返回响应（`PreToolUse`/`Stop` 返回 `{"decision":"allow"}` 或审批决策，其余事件返回 `{}`），不含 Claude 专用的 `continue` 字段；
+  - **fail-open 兜底**：服务停止或不可达时始终以 `exit 0` 退出并在 `stdout` 输出合法 AGY JSON（`PreToolUse`/`Stop` 输出 `{"decision":"allow"}`，其余事件输出 `{}`），不中断 AGY 执行循环；
+  - **可选危险命令 / 指定工具浏览器审批**：
+    - 设置 `CODEBAR_BLOCK_DANGEROUS=1`（或 `CODEBAR_AGY_BLOCK_DANGEROUS=1`）时，危险 `run_command`（如 `rm -rf`、`git push -f/--force`、`mkfs`、`dd if=`）自动挂起等待浏览器卡片审批，拒绝时返回 `{"decision":"deny","reason":"..."}`；
+    - 设置 `CODEBAR_AGY_BLOCK_TOOLS="run_command,write_file"` 可对指定工具开启交互审批。
+- **原生字段与可视化增强**：
+  - 自动归一化 `conversationId`、`hookEventName`、`toolCall.{id,name,args}`、`workspacePaths`、`terminationReason`、`lastUserInput`、`modelName`；
+  - `PreToolUse` / `PostToolUse` 凭 `toolCall.id` 自动配对合并为单行，`PostToolUse` 携带非空 `error` 时标红展示；
+  - 支持读取 AGY `transcript.jsonl`（`PLANNER_RESPONSE`）增量渲染模型发言气泡；
+  - Web UI 内置 AGY 工具渲染器支持（`run_command`、`edit_file`、`write_file`、`read_file`、`view_file`、`grep_search`、`find_by_name`、`invoke_subagent`、`search_web`、`mcp_*` / `call_mcp_tool`）。
+
+### 4. `scripts/hook-forward.sh` 容错与环境变量说明
+
+`scripts/hook-forward.sh` 采用 **fail-open（失败放行）** 策略：当后端 Codebar 服务已停止、网络不可达或返回非 2xx 状态码时，仅向 `stderr` 输出 `[codebar][WARN] ...` 警告日志并始终以 `exit 0` 退出，**不会报错或中断** Claude CLI / Pi Agent CLI / AGY CLI 的正常执行流程。若检测到 AGY 载荷或 `CODEBAR_CLIENT=agy-cli`，还会自动输出合法的 AGY JSON 兜底响应并默认将非阻塞请求超时收紧为 5 秒。
 
 | 环境变量 | 默认值 | 说明 |
 | :--- | :--- | :--- |
-| `CODEBAR_URL` | `http://127.0.0.1:${CODEBAR_PORT:-17527}/hook` | Hook 转发目标 URL（Pi 可设为 `http://127.0.0.1:17527/hook/pi`） |
+| `CODEBAR_URL` | `http://10.65.168.100:${CODEBAR_PORT:-17527}/hook`（AGY 默认 `/hook/agy`） | Hook 转发目标 URL |
 | `CODEBAR_PORT` | `17527` | 未指定 `CODEBAR_URL` 时使用的默认端口 |
-| `CODEBAR_CLIENT` | 空 | 可选附带 `X-Codebar-Client` 请求头（如 `claude-cli` 或 `pi-agent`） |
+| `CODEBAR_CLIENT` | 空（AGY 脚本默认 `agy-cli`） | 可选附带 `X-Codebar-Client` 请求头（如 `claude-cli`、`pi-agent`、`agy-cli`） |
+| `CODEBAR_HOOK_TOKEN` | 空 | 可选 `Authorization: Bearer <token>` 请求头（接入 Android 鉴权模式时使用） |
 | `CODEBAR_HOOK_CONNECT_TIMEOUT` | `2` | TCP 连接超时（秒），服务未启动时快速失败不卡顿 |
-| `CODEBAR_HOOK_MAX_TIME` | `360` | 完整请求超时（秒），用于阻塞等待用户确认 |
+| `CODEBAR_HOOK_MAX_TIME` | 非阻塞 `5` / 阻塞 `360`（AGY `310`） | 完整请求超时（秒）；未显式设置时按事件类型自动选择 |
+| `CODEBAR_NO_PROXY` | `0` | 设为 `1` 时向 curl 传递 `--noproxy '*'` 绕过系统代理 |
+| `CODEBAR_BLOCK_DANGEROUS` | `0` | 设为 `1` 时在 `agy-hook-forward.sh` 中对危险 `run_command` 开启浏览器审批 |
+| `CODEBAR_AGY_BLOCK_TOOLS` | 空 | 逗号分隔的 AGY 工具名列表，命中 `PreToolUse` 时挂起等待浏览器审批 |
 
 ---
 
@@ -318,7 +345,7 @@ http://<服务器IP或localhost>:17527
 | :--- | :--- |
 | `GET /` | Web 控制台界面 |
 | `GET /health` | 服务健康检查与运行统计 |
-| `POST /hook` | 接收 Hook JSON（自动区分 Claude / Pi；专用别名：`POST /hook/claude`、`POST /hook/pi`、`POST /hooks`、`POST /api/hook`） |
+| `POST /hook` | 接收 Hook JSON（自动区分 Claude / Pi / AGY；专用别名：`POST /hook/claude`、`POST /hook/pi`、`POST /hook/agy`、`POST /hooks`、`POST /api/hook`） |
 | `GET /api/sessions` | 获取当前所有 Session 及其事件列表与老化配置 |
 | `GET /api/sessions/:id` | 获取单个 Session 详情 |
 | `DELETE /api/sessions/:id` | 手动移除指定 Session |
@@ -379,7 +406,19 @@ http://<服务器IP或localhost>:17527
 > ./scripts/pi-demo-generator.py aging
 > ```
 
-### 方式三：使用 `curl` 手工推送
+### 方式三：Antigravity (`agy`) 专用仿真事件发生器（`scripts/agy-demo-generator.py`）
+
+[scripts/agy-demo-generator.py](scripts/agy-demo-generator.py) 模拟 AGY 原生 protojson 生命周期事件（`SessionStart`、`PreInvocation`、`PreToolUse`、`PostToolUse`、`PostInvocation`、`Stop`），推送至 `POST /hook/agy`：
+
+```bash
+./scripts/agy-demo-generator.py passive     # 推送完整 AGY 非阻塞生命周期与工具配对流
+./scripts/agy-demo-generator.py full        # 非阻塞流 + 危险命令 PreToolUse 审批卡片
+./scripts/agy-demo-generator.py tool-block  # 仅发送危险命令审批卡片
+./scripts/agy-demo-generator.py error       # 发送 PostToolUse(error=...) 错误气泡演示
+./scripts/agy-demo-generator.py status      # 查看服务端 AGY 会话摘要
+```
+
+### 方式四：使用 `curl` 手工推送
 
 启动服务后，也可直接使用 `curl` 模拟 CLI 推送普通事件及阻塞的 `AskUserQuestion` 事件：
 

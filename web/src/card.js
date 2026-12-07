@@ -21,6 +21,11 @@ const RESERVED_KEYS = new Set([
   'permission_data', 'notification_data', 'questions',
   // 优先级 1/2/3 提升字段：结构化渲染已消费，不再落入兜底区
   'tool_use_id', 'toolCallId', 'last_assistant_message', 'lastAssistantMessage',
+  // AGY protojson 通用字段
+  'conversationId', 'hookEventName', 'toolCall', 'tool_call',
+  'workspacePaths', 'artifactDirectoryPath', 'modelName', 'lastUserInput',
+  'stepIdx', 'invocationNum', 'initialNumSteps', 'executionNum',
+  'terminationReason', 'fullyIdle', 'continuationActive',
 ]);
 
 function fallbackSection(view) {
@@ -87,7 +92,19 @@ function kindBody(view) {
       bubble.textContent = view.summary || view.hookEvent;
       el.appendChild(bubble);
     }
+    if (view.hookEvent === 'PreInvocation' && view.raw?.lastUserInput) {
+      const promptBubble = h('div', 'msg-bubble msg-prompt');
+      promptBubble.textContent = String(view.raw.lastUserInput);
+      el.appendChild(promptBubble);
+    }
+    if (view.raw?.modelName) el.appendChild(kvRow('模型', String(view.raw.modelName)));
+    if (view.raw?.invocationNum != null) el.appendChild(kvRow('调用序号', String(view.raw.invocationNum)));
+    if (view.raw?.initialNumSteps != null) el.appendChild(kvRow('初始步数', String(view.raw.initialNumSteps)));
+    if (view.raw?.executionNum != null) el.appendChild(kvRow('执行轮次', String(view.raw.executionNum)));
     if (view.raw?.stop_reason) el.appendChild(kvRow('stop_reason', String(view.raw.stop_reason)));
+    else if (view.raw?.terminationReason) el.appendChild(kvRow('terminationReason', String(view.raw.terminationReason)));
+    if (view.raw?.fullyIdle != null) el.appendChild(kvRow('fullyIdle', String(view.raw.fullyIdle)));
+    if (view.raw?.continuationActive === true) el.appendChild(kvRow('continuationActive', 'true'));
     if (view.raw?.message_count != null) el.appendChild(kvRow('消息数', String(view.raw.message_count)));
     return el;
   }

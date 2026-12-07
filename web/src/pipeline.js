@@ -8,6 +8,7 @@ const ASK_WORDS = ['ask'];
 const PROMPT_EVENTS = new Set(['UserPromptSubmit', 'input', 'before_agent_start']);
 const LIFECYCLE_EVENTS = new Set([
   'SessionStart', 'SessionEnd', 'Stop', 'PreCompact', 'PostCompact',
+  'PreInvocation', 'PostInvocation',
   'session_start', 'session_shutdown', 'session_before_compact', 'session_compact',
   'turn_start', 'turn_end', 'agent_start', 'agent_end', 'model_select',
 ]);
@@ -69,8 +70,7 @@ export function extractError(raw) {
 export function parseToolKey(toolName) {
   const name = String(toolName || '').trim();
   if (!name) return { key: null, mcp: null };
-  const mcpMatch = name.match(/^mcp__([^_]+(?:__[^_]+)*)__([sS]+)$/);
-  // mcp__<server>__<method>: server 段可能含下划线，method 为最后一段
+  // Claude: mcp__<server>__<method>
   if (name.startsWith('mcp__')) {
     const rest = name.slice(5);
     const idx = rest.lastIndexOf('__');
@@ -78,15 +78,33 @@ export function parseToolKey(toolName) {
       return { key: 'mcp', mcp: { server: rest.slice(0, idx), method: rest.slice(idx + 2) } };
     }
   }
-  void mcpMatch;
+  // AGY: mcp_<server>_<method> (single underscore; method may contain underscores)
+  if (name.startsWith('mcp_')) {
+    const rest = name.slice(4);
+    const idx = rest.indexOf('_');
+    if (idx > 0 && idx < rest.length - 1) {
+      return { key: 'mcp', mcp: { server: rest.slice(0, idx), method: rest.slice(idx + 1) } };
+    }
+  }
+  if (name === 'call_mcp_tool') {
+    return { key: 'mcp', mcp: null };
+  }
   switch (name) {
-    case 'Bash': return { key: 'bash', mcp: null };
+    case 'Bash': case 'bash': case 'run_command': case 'command_status': case 'send_command_input':
+      return { key: 'bash', mcp: null };
     case 'Edit': case 'Write': case 'MultiEdit': case 'NotebookEdit':
+    case 'edit_file': case 'write_file': case 'write_to_file':
+    case 'replace_file_content': case 'multi_replace_file_content':
       return { key: 'edit', mcp: null };
-    case 'Read': return { key: 'read', mcp: null };
-    case 'Grep': case 'Glob': return { key: 'grep', mcp: null };
-    case 'Task': case 'Agent': return { key: 'task', mcp: null };
-    case 'WebFetch': case 'WebSearch': return { key: 'web', mcp: null };
+    case 'Read': case 'read_file': case 'view_file': case 'view_file_outline':
+    case 'view_code_item': case 'list_dir':
+      return { key: 'read', mcp: null };
+    case 'Grep': case 'Glob': case 'grep_search': case 'find_by_name':
+      return { key: 'grep', mcp: null };
+    case 'Task': case 'Agent': case 'invoke_subagent': case 'define_subagent': case 'run_workflow':
+      return { key: 'task', mcp: null };
+    case 'WebFetch': case 'WebSearch': case 'search_web': case 'read_url_content':
+      return { key: 'web', mcp: null };
     default: return { key: null, mcp: null };
   }
 }
@@ -118,7 +136,11 @@ export function extractEventView(ev) {
   // P0: 畸形 SSE 消息（缺 event/null）安全穿透为空视图，不抛 TypeError
   const e = ev && typeof ev === 'object' ? ev : {};
   const raw = (e.raw && typeof e.raw === 'object' && e.raw) || {};
-  const { key, mcp } = parseToolKey(e.tool_name || raw.tool_name);
+  const agyCall = (raw.toolCall && typeof raw.toolCall === 'object' && raw.toolCall)
+    || (raw.tool_call && typeof raw.tool_call === 'object' && raw.tool_call)
+    || null;
+  const resolvedToolName = strField(e.tool_name, raw.tool_name, agyCall?.name);
+  const { key, mcp } = parseToolKey(resolvedToolName);
   const decision = extractDecision(raw);
   const errorText = extractError(raw);
   const isError = Boolean(errorText) ||
@@ -127,7 +149,7 @@ export function extractEventView(ev) {
   return {
     id: e.id,
     hookEvent: e.hook_event_name || 'Event',
-    toolName: e.tool_name || null,
+    toolName: resolvedToolName,
     summary: e.summary || '',
     detail: e.detail || null,
     timestamp: e.timestamp,
@@ -138,11 +160,11 @@ export function extractEventView(ev) {
     errorText: errorText || (isError ? 'Tool 执行失败' : null),
     toolKey: key,
     mcp,
-    // 优先级 1: Pre/Post 配对键（服务端已提升；raw 为兼容回退）
-    toolUseId: strField(e.tool_use_id, raw.tool_use_id, raw.toolCallId),
+    // 优先级 1: Pre/Post 配对键（服务端已提升；raw 为兼容回退，含 AGY toolCall.id）
+    toolUseId: strField(e.tool_use_id, raw.tool_use_id, raw.toolCallId, agyCall?.id),
     // 优先级 2/3: 模型叙事文本（Stop 结论 / transcript 合成事件）
-    assistantMessage: strField(e.assistant_message, raw.last_assistant_message),
-    transcriptPath: typeof raw.transcript_path === 'string' ? raw.transcript_path : null,
+    assistantMessage: strField(e.assistant_message, raw.last_assistant_message, raw.lastAssistantMessage),
+    transcriptPath: strField(raw.transcript_path, raw.transcriptPath),
     raw,
   };
 }

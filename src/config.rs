@@ -6,7 +6,7 @@ use serde::Serialize;
 #[command(
     name = "codebar",
     version,
-    about = "Lightweight Rust web server for Claude CLI / Pi Agent CLI hook monitoring & interaction"
+    about = "Lightweight Rust web server for Claude CLI / Pi Agent CLI / Antigravity (AGY) hook monitoring & interaction"
 )]
 pub struct ServerConfig {
     /// Host address to bind (e.g., 0.0.0.0 or 127.0.0.1)

@@ -1,0 +1,57 @@
+{
+  "codebar-android": {
+    "enabled": true,
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "python3 -I '/absolute/path/to/codebar/andriod/hooks/agy-forward.py'",
+        "timeout": 8
+      }
+    ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "python3 -I '/absolute/path/to/codebar/andriod/hooks/agy-forward.py'",
+        "timeout": 8
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -I '/absolute/path/to/codebar/andriod/hooks/agy-forward.py'",
+            "timeout": 315
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -I '/absolute/path/to/codebar/andriod/hooks/agy-forward.py'",
+            "timeout": 8
+          }
+        ]
+      }
+    ],
+    "PostInvocation": [
+      {
+        "type": "command",
+        "command": "python3 -I '/absolute/path/to/codebar/andriod/hooks/agy-forward.py'",
+        "timeout": 8
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "python3 -I '/absolute/path/to/codebar/andriod/hooks/agy-forward.py'",
+        "timeout": 8
+      }
+    ]
+  }
+}

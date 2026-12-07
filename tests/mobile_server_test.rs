@@ -38,7 +38,7 @@ async fn mobile_exposes_only_the_assigned_routes_on_each_listener() {
     let ui = format!("http://127.0.0.1:{}", server.ui_port());
     let client = Client::new();
 
-    for path in ["/hook", "/hooks", "/api/hook", "/hook/claude", "/hook/pi"] {
+    for path in ["/hook", "/hooks", "/api/hook", "/hook/claude", "/hook/pi", "/hook/agy"] {
         let event = hook_input(path, "PreToolUse");
         let accepted = client
             .post(format!("{lan}{path}"))
@@ -94,7 +94,7 @@ async fn mobile_exposes_only_the_assigned_routes_on_each_listener() {
         .json()
         .await
         .unwrap();
-    assert_eq!(sessions["sessions"].as_array().unwrap().len(), 5);
+    assert_eq!(sessions["sessions"].as_array().unwrap().len(), 6);
     server.stop().await.unwrap();
 }
 

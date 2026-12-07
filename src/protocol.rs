@@ -12,6 +12,7 @@ fn default_session_id() -> String {
 pub enum AgentKind {
     Claude,
     Pi,
+    Agy,
     Unknown,
 }
 
@@ -20,6 +21,7 @@ impl AgentKind {
         match self {
             AgentKind::Claude => "claude-cli",
             AgentKind::Pi => "pi-agent",
+            AgentKind::Agy => "agy-cli",
             AgentKind::Unknown => "agent-cli",
         }
     }
@@ -28,6 +30,13 @@ impl AgentKind {
         let lower = hint.trim().to_ascii_lowercase();
         if lower.is_empty() {
             return None;
+        }
+        if lower == "agy"
+            || lower.starts_with("agy-")
+            || lower.starts_with("agy_")
+            || lower.contains("antigravity")
+        {
+            return Some(AgentKind::Agy);
         }
         if lower == "pi"
             || lower.starts_with("pi-")
@@ -45,51 +54,245 @@ impl AgentKind {
     }
 }
 
-/// Input from Claude CLI / Pi Agent CLI hook (compatible with cc-island hook_handler.rs & Pi Agent events)
-#[derive(Debug, Clone, Deserialize, Serialize)]
+/// Input from Claude CLI / Pi Agent CLI / Antigravity (AGY) hook.
+///
+/// Uses a lenient custom `Deserialize` implementation so:
+/// - AGY camelCase protojson (`conversationId`, `hookEventName`, `toolCall.{id,name,args}`,
+///   `workspacePaths`, `terminationReason`, ...) is normalized automatically;
+/// - Colliding aliases (e.g. `type` + `hook_event_name`, or `conversationId` + `session_id`)
+///   never trigger serde duplicate-field 422 rejections;
+/// - Non-string `error`/`message` objects are stringified safely instead of 422.
+#[derive(Debug, Clone, Serialize)]
 pub struct HookInput {
-    #[serde(default = "default_session_id", alias = "sessionId")]
     pub session_id: String,
-    #[serde(alias = "event", alias = "hook_event", alias = "type")]
     pub hook_event_name: String,
-    #[serde(default, alias = "toolName")]
     pub tool_name: Option<String>,
-    #[serde(default, alias = "input")]
     pub tool_input: Option<HashMap<String, serde_json::Value>>,
-    #[serde(default, alias = "result", alias = "details")]
     pub tool_response: Option<HashMap<String, serde_json::Value>>,
-    #[serde(default)]
     pub permission_data: Option<PermissionData>,
-    #[serde(default)]
     pub notification_data: Option<NotificationData>,
-    #[serde(default)]
     pub cwd: Option<String>,
-    /// Elicitation / AskUserQuestion / Pi ask_user questions
-    #[serde(default)]
+    /// Elicitation / AskUserQuestion / Pi ask_user / AGY ask_question questions
     pub questions: Option<Vec<ElicitationQuestion>>,
-    /// Stop / turn_end / agent_end fields
-    #[serde(default, alias = "stopReason")]
+    /// Stop / turn_end / agent_end / AGY terminationReason
     pub stop_reason: Option<String>,
-    #[serde(default, alias = "messageCount")]
     pub message_count: Option<u32>,
     /// Optional top-level prompt (Claude Code UserPromptSubmit / Pi input text)
-    #[serde(default, alias = "text")]
     pub prompt: Option<String>,
     /// Optional top-level message (Claude Code Notification / Pi Agent log)
-    #[serde(default)]
     pub message: Option<String>,
     /// Optional top-level notification_type
-    #[serde(default)]
     pub notification_type: Option<String>,
-    /// Optional top-level error (PostToolUseFailure / Pi tool_result error)
-    #[serde(default)]
+    /// Optional top-level error (PostToolUseFailure / AGY PostToolUse error / Pi tool_result error)
     pub error: Option<String>,
-    /// Optional client/source identifier (e.g. "claude-cli", "pi-agent", "claude", "pi")
-    #[serde(default, alias = "agent", alias = "agent_kind")]
+    /// Optional client/source identifier (e.g. "claude-cli", "pi-agent", "agy-cli")
     pub client: Option<String>,
-    /// Extra fields preserved for display and extensibility (e.g., Pi Agent CLI custom payloads)
+    /// Extra fields preserved for display and extensibility (AGY/Pi/Claude custom payloads)
     #[serde(flatten)]
     pub extra: HashMap<String, serde_json::Value>,
+}
+
+fn take_non_empty_str(map: &mut serde_json::Map<String, serde_json::Value>, keys: &[&str]) -> Option<String> {
+    let mut found = None;
+    for key in keys {
+        if let Some(val) = map.remove(*key) {
+            if found.is_none() {
+                if let Some(s) = val.as_str() {
+                    if !s.trim().is_empty() {
+                        found = Some(s.to_string());
+                    }
+                }
+            }
+        }
+    }
+    found
+}
+
+fn peek_non_empty_str(map: &serde_json::Map<String, serde_json::Value>, keys: &[&str]) -> Option<String> {
+    for key in keys {
+        if let Some(s) = map.get(*key).and_then(|v| v.as_str()) {
+            if !s.trim().is_empty() {
+                return Some(s.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn take_lenient_text(map: &mut serde_json::Map<String, serde_json::Value>, key: &str) -> Option<String> {
+    let val = map.remove(key)?;
+    match val {
+        serde_json::Value::Null => None,
+        serde_json::Value::String(s) => {
+            if s.trim().is_empty() {
+                None
+            } else {
+                Some(s)
+            }
+        }
+        other => Some(truncate_chars(&other.to_string(), 2000)),
+    }
+}
+
+fn take_object_map(
+    map: &mut serde_json::Map<String, serde_json::Value>,
+    keys: &[&str],
+) -> Option<HashMap<String, serde_json::Value>> {
+    for key in keys {
+        if matches!(map.get(*key), Some(serde_json::Value::Object(_))) {
+            if let Some(serde_json::Value::Object(obj)) = map.remove(*key) {
+                return Some(obj.into_iter().collect());
+            }
+        }
+    }
+    None
+}
+
+impl<'de> Deserialize<'de> for HookInput {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        let mut map = match value {
+            serde_json::Value::Object(m) => m,
+            _ => return Err(serde::de::Error::custom("HookInput must be a JSON object")),
+        };
+
+        // Preserve AGY marker keys (`conversationId`, `hookEventName`, `terminationReason`,
+        // `toolCall`, `workspacePaths`) in `extra` so agent detection and raw inspection retain them.
+        let session_id = take_non_empty_str(&mut map, &["session_id", "sessionId"])
+            .or_else(|| peek_non_empty_str(&map, &["conversationId"]))
+            .unwrap_or_else(default_session_id);
+
+        let hook_event_name = take_non_empty_str(&mut map, &["hook_event_name", "hook_event", "event"])
+            .or_else(|| peek_non_empty_str(&map, &["hookEventName"]))
+            .or_else(|| take_non_empty_str(&mut map, &["type"]))
+            .ok_or_else(|| serde::de::Error::missing_field("hook_event_name"))?;
+
+        let agy_tool_call = map
+            .get("toolCall")
+            .or_else(|| map.get("tool_call"))
+            .and_then(|v| v.as_object())
+            .cloned();
+
+        let tool_name = take_non_empty_str(&mut map, &["tool_name", "toolName"]).or_else(|| {
+            agy_tool_call
+                .as_ref()
+                .and_then(|tc| tc.get("name"))
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.trim().is_empty())
+                .map(|s| s.to_string())
+        });
+
+        let tool_input = take_object_map(&mut map, &["tool_input", "input"]).or_else(|| {
+            agy_tool_call
+                .as_ref()
+                .and_then(|tc| tc.get("args"))
+                .and_then(|v| v.as_object())
+                .map(|obj| obj.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
+        });
+
+        let tool_response = take_object_map(&mut map, &["tool_response", "result", "details"]);
+
+        let permission_data = match map.get("permission_data") {
+            Some(v) if !v.is_null() => match serde_json::from_value::<PermissionData>(v.clone()) {
+                Ok(pd) => {
+                    map.remove("permission_data");
+                    Some(pd)
+                }
+                Err(_) => None,
+            },
+            Some(_) => {
+                map.remove("permission_data");
+                None
+            }
+            None => None,
+        };
+
+        let notification_data = match map.get("notification_data") {
+            Some(v) if !v.is_null() => match serde_json::from_value::<NotificationData>(v.clone()) {
+                Ok(nd) => {
+                    map.remove("notification_data");
+                    Some(nd)
+                }
+                Err(_) => None,
+            },
+            Some(_) => {
+                map.remove("notification_data");
+                None
+            }
+            None => None,
+        };
+
+        let cwd = take_non_empty_str(&mut map, &["cwd"]).or_else(|| {
+            map.get("workspacePaths")
+                .and_then(|v| v.as_array())
+                .and_then(|arr| {
+                    arr.iter()
+                        .filter_map(|v| v.as_str())
+                        .find(|s| !s.trim().is_empty())
+                        .map(|s| s.to_string())
+                })
+        });
+
+        let questions = match map.get("questions") {
+            Some(v) if !v.is_null() => match serde_json::from_value::<Vec<ElicitationQuestion>>(v.clone()) {
+                Ok(qs) => {
+                    map.remove("questions");
+                    Some(qs)
+                }
+                Err(_) => None,
+            },
+            Some(_) => {
+                map.remove("questions");
+                None
+            }
+            None => None,
+        };
+
+        let stop_reason = take_non_empty_str(&mut map, &["stop_reason", "stopReason", "termination_reason"])
+            .or_else(|| peek_non_empty_str(&map, &["terminationReason"]));
+
+        let message_count = ["message_count", "messageCount"].iter().find_map(|key| {
+            map.remove(*key)
+                .and_then(|v| v.as_u64())
+                .and_then(|n| u32::try_from(n).ok())
+        });
+
+        let prompt = take_non_empty_str(&mut map, &["prompt", "text"]);
+        let message = take_lenient_text(&mut map, "message");
+        let notification_type = take_non_empty_str(&mut map, &["notification_type"]);
+        let error = take_lenient_text(&mut map, "error");
+        let client = take_non_empty_str(&mut map, &["client", "agent", "agent_kind"]);
+
+        // Clean out explicit null values for standard optional fields if left behind
+        for k in ["tool_input", "tool_response", "cwd", "prompt", "notification_type", "client"] {
+            if matches!(map.get(k), Some(serde_json::Value::Null)) {
+                map.remove(k);
+            }
+        }
+
+        Ok(HookInput {
+            session_id,
+            hook_event_name,
+            tool_name,
+            tool_input,
+            tool_response,
+            permission_data,
+            notification_data,
+            cwd,
+            questions,
+            stop_reason,
+            message_count,
+            prompt,
+            message,
+            notification_type,
+            error,
+            client,
+            extra: map.into_iter().collect(),
+        })
+    }
 }
 
 /// Elicitation question structure (for AskUserQuestion)
@@ -98,7 +301,7 @@ pub struct ElicitationQuestion {
     pub question: String,
     #[serde(default)]
     pub header: String,
-    #[serde(default, alias = "multiSelect")]
+    #[serde(default, alias = "multiSelect", alias = "is_multi_select")]
     pub multi_select: bool,
     #[serde(default)]
     pub options: Vec<ElicitationOption>,
@@ -208,6 +411,84 @@ pub struct DecisionOutput {
     pub interrupt: Option<bool>,
 }
 
+/// Output returned to Antigravity (AGY) hooks (protojson camelCase per AGY hooks.json contract).
+///
+/// Only includes fields valid in AGY hook response schemas so strict protojson parsers
+/// never reject unknown fields like Claude's `continue`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgyHookOutput {
+    /// PreToolUse ("allow" | "deny" | "ask" | "force_ask") or Stop ("continue" | "allow")
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub decision: Option<String>,
+    /// Explanation shown to the user/agent (PreToolUse) or injected on continuation (Stop)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// PreToolUse: temporary permission grants
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub permission_overrides: Option<Vec<String>>,
+    /// PreToolUse: shallow argument overwrite
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub overwrite: Option<serde_json::Value>,
+    /// PostToolUse: tool result replacement
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub overwrite_result: Option<String>,
+    /// SessionStart / PreInvocation / PostInvocation: steps to inject
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub inject_steps: Option<Vec<serde_json::Value>>,
+    /// PreInvocation / PostInvocation: "terminate" | "force_continue" | ""
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub termination_behavior: Option<String>,
+}
+
+/// Wire-level JSON response returned by Codebar `/hook*` endpoints.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum HookResponse {
+    Claude(HookOutput),
+    Agy(AgyHookOutput),
+}
+
+impl HookResponse {
+    pub fn continue_for(input: &HookInput) -> Self {
+        if input.infer_agent_kind() == AgentKind::Agy {
+            Self::Agy(build_agy_continue_output(&input.hook_event_name))
+        } else {
+            Self::Claude(build_continue_output())
+        }
+    }
+
+    pub fn for_user_response(
+        input: &HookInput,
+        questions: &[ElicitationQuestion],
+        response: &UserResponsePayload,
+    ) -> Self {
+        if input.infer_agent_kind() == AgentKind::Agy {
+            Self::Agy(build_agy_hook_output(input, questions, response))
+        } else {
+            Self::Claude(build_hook_output(input, questions, response))
+        }
+    }
+
+    pub fn timeout_for(input: &HookInput, timeout_secs: u64) -> Self {
+        if input.infer_agent_kind() == AgentKind::Agy {
+            Self::Agy(build_agy_timeout_output(&input.hook_event_name, timeout_secs))
+        } else {
+            Self::Claude(build_timeout_output(&input.hook_event_name, timeout_secs))
+        }
+    }
+
+    pub fn is_continue(&self) -> bool {
+        match self {
+            HookResponse::Claude(out) => out.continue_exec,
+            HookResponse::Agy(out) => {
+                !matches!(out.decision.as_deref(), Some("deny"))
+                    && !matches!(out.termination_behavior.as_deref(), Some("terminate"))
+            }
+        }
+    }
+}
+
 /// User confirmation payload submitted from the browser UI (or POST /response)
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct UserResponsePayload {
@@ -229,7 +510,7 @@ pub struct UserResponsePayload {
 }
 
 impl HookInput {
-    /// Infer whether this hook event originates from Claude CLI or Pi Agent CLI.
+    /// Infer whether this hook event originates from Claude CLI, Pi Agent CLI, or Antigravity (AGY).
     pub fn infer_agent_kind(&self) -> AgentKind {
         // 1. Explicit client/agent field
         if let Some(c) = &self.client {
@@ -267,11 +548,19 @@ impl HookInput {
         ) {
             return AgentKind::Pi;
         }
-        // 4. Native Pi Agent payload signatures (toolCallId, turnIndex, isError)
+        // 4. Native Pi Agent payload signatures (toolCallId, turnIndex)
         if self.extra.contains_key("toolCallId") || self.extra.contains_key("turnIndex") {
             return AgentKind::Pi;
         }
-        // 5. Claude Code signatures (transcript_path, permission_mode, PascalCase hook events)
+        // 5. Native Antigravity (AGY) lifecycle events & protojson payload signatures
+        if matches!(
+            self.hook_event_name.as_str(),
+            "PreInvocation" | "PostInvocation"
+        ) || self.has_agy_signature()
+        {
+            return AgentKind::Agy;
+        }
+        // 6. Claude Code signatures (transcript_path, permission_mode, PascalCase hook events)
         if self.extra.contains_key("transcript_path")
             || self.extra.contains_key("permission_mode")
             || matches!(
@@ -297,6 +586,36 @@ impl HookInput {
         }
 
         AgentKind::Unknown
+    }
+
+    fn has_agy_signature(&self) -> bool {
+        const AGY_KEYS: &[&str] = &[
+            "conversationId",
+            "hookEventName",
+            "toolCall",
+            "tool_call",
+            "workspacePaths",
+            "artifactDirectoryPath",
+            "lastUserInput",
+            "modelName",
+            "stepIdx",
+            "invocationNum",
+            "initialNumSteps",
+            "executionNum",
+            "terminationReason",
+            "fullyIdle",
+            "continuationActive",
+        ];
+        if AGY_KEYS.iter().any(|k| self.extra.contains_key(*k)) {
+            return true;
+        }
+        if let Some(tp) = self.extract_transcript_path() {
+            let lower = tp.to_ascii_lowercase();
+            if lower.contains("antigravity") {
+                return true;
+            }
+        }
+        false
     }
 
     /// Whether a Pi `tool_result` (or Claude `PostToolUseFailure`) represents an error.
@@ -395,12 +714,13 @@ impl HookInput {
         ) {
             return true;
         }
-        if matches!(ev, "PermissionRequest" | "permission_request" | "tool_call")
-            && matches!(
-                self.tool_name.as_deref(),
-                Some("AskUserQuestion") | Some("ask_user")
-            )
-        {
+        if matches!(
+            ev,
+            "PermissionRequest" | "permission_request" | "tool_call" | "PreToolUse"
+        ) && matches!(
+            self.tool_name.as_deref(),
+            Some("AskUserQuestion") | Some("ask_user") | Some("ask_question")
+        ) {
             return true;
         }
         if ev == "Notification"
@@ -450,6 +770,7 @@ impl HookInput {
                         let multi_select = q
                             .get("multiSelect")
                             .or_else(|| q.get("multi_select"))
+                            .or_else(|| q.get("is_multi_select"))
                             .and_then(|v| v.as_bool())
                             .unwrap_or(false);
                         let options = q
@@ -542,20 +863,35 @@ impl HookInput {
         if let Some(ti) = &self.tool_input {
             let description = ti
                 .get("description")
+                .or_else(|| ti.get("Description"))
+                .or_else(|| ti.get("toolSummary"))
+                .or_else(|| ti.get("Role"))
                 .and_then(|v| v.as_str())
+                .filter(|s| !s.trim().is_empty())
                 .map(|s| s.to_string());
             let command = ti
                 .get("command")
+                .or_else(|| ti.get("CommandLine"))
                 .and_then(|v| v.as_str())
+                .filter(|s| !s.trim().is_empty())
                 .map(|s| s.to_string());
             let file_path = ti
                 .get("file_path")
                 .or_else(|| ti.get("path"))
+                .or_else(|| ti.get("Path"))
+                .or_else(|| ti.get("TargetFile"))
+                .or_else(|| ti.get("AbsolutePath"))
+                .or_else(|| ti.get("DirectoryPath"))
+                .or_else(|| ti.get("SearchPath"))
+                .or_else(|| ti.get("SearchDirectory"))
                 .and_then(|v| v.as_str())
+                .filter(|s| !s.trim().is_empty())
                 .map(|s| s.to_string());
             let url = ti
                 .get("url")
+                .or_else(|| ti.get("Url"))
                 .and_then(|v| v.as_str())
+                .filter(|s| !s.trim().is_empty())
                 .map(|s| s.to_string());
 
             let action = description
@@ -585,13 +921,14 @@ impl HookInput {
                 action: self
                     .message
                     .clone()
+                    .or_else(|| self.extract_agy_last_user_input())
                     .unwrap_or_else(|| "请求执行操作，等待用户确认".to_string()),
                 details: None,
             }
         }
     }
 
-    /// Extract project name from cwd or file_path fallback.
+    /// Extract project name from cwd, AGY workspacePaths, or tool_input path fallback.
     pub fn extract_project_name(&self) -> String {
         if let Some(cwd) = &self.cwd {
             if let Some(name) = Path::new(cwd).file_name().and_then(|n| n.to_str()) {
@@ -600,10 +937,35 @@ impl HookInput {
                 }
             }
         }
-        if let Some(ti) = &self.tool_input {
-            if let Some(path) = ti.get("file_path").and_then(|v| v.as_str()) {
-                if let Some(name) = Path::new(path).file_name().and_then(|n| n.to_str()) {
+        if let Some(ws) = self
+            .extra
+            .get("workspacePaths")
+            .and_then(|v| v.as_array())
+            .and_then(|arr| arr.iter().filter_map(|v| v.as_str()).find(|s| !s.trim().is_empty()))
+        {
+            if let Some(name) = Path::new(ws).file_name().and_then(|n| n.to_str()) {
+                if !name.is_empty() {
                     return name.to_string();
+                }
+            }
+        }
+        if let Some(ti) = &self.tool_input {
+            for key in [
+                "file_path",
+                "path",
+                "Path",
+                "TargetFile",
+                "AbsolutePath",
+                "DirectoryPath",
+                "SearchPath",
+                "SearchDirectory",
+            ] {
+                if let Some(path) = ti.get(key).and_then(|v| v.as_str()) {
+                    if let Some(name) = Path::new(path).file_name().and_then(|n| n.to_str()) {
+                        if !name.is_empty() {
+                            return name.to_string();
+                        }
+                    }
                 }
             }
         }
@@ -637,10 +999,30 @@ impl HookInput {
         None
     }
 
-    /// Claude Code PreToolUse/PostToolUse 的 `tool_use_id`（Pi 别名 `toolCallId`）。
+    /// Claude Code PreToolUse/PostToolUse 的 `tool_use_id`（Pi 别名 `toolCallId`，AGY 嵌套 `toolCall.id`）。
     /// 同一次工具调用的 Pre/Post 事件凭此精确配对（优先级 1）。
     pub fn extract_tool_use_id(&self) -> Option<String> {
         self.extra_str_field(&["tool_use_id", "toolCallId"])
+            .or_else(|| {
+                self.extra
+                    .get("toolCall")
+                    .or_else(|| self.extra.get("tool_call"))
+                    .and_then(|v| v.get("id"))
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+            })
+    }
+
+    /// AGY 通用字段：`lastUserInput`。
+    pub fn extract_agy_last_user_input(&self) -> Option<String> {
+        self.extra_str_field(&["lastUserInput", "last_user_input"])
+    }
+
+    /// AGY 通用字段：`modelName`。
+    pub fn extract_model_name(&self) -> Option<String> {
+        self.extra_str_field(&["modelName", "model_name"])
     }
 
     /// Stop / SubagentStop 携带的最终 assistant 文本（`last_assistant_message`）。
@@ -784,11 +1166,56 @@ impl HookInput {
                     .unwrap_or("系统通知");
                 truncate_chars(msg, 220)
             }
+            "PreInvocation" => {
+                let inv_num = self.extra.get("invocationNum").and_then(|v| v.as_u64());
+                let model = self.extract_model_name();
+                let user_input = self.extract_agy_last_user_input();
+                let prefix = match inv_num {
+                    Some(n) if n > 0 => format!("第 {} 次模型调用", n),
+                    _ => "模型调用前".to_string(),
+                };
+                if inv_num.unwrap_or(0) <= 1 {
+                    if let Some(ui) = user_input {
+                        format!("{} · {}", prefix, truncate_chars(&ui, 180))
+                    } else if let Some(m) = model {
+                        format!("{} ({})", prefix, m)
+                    } else {
+                        prefix
+                    }
+                } else if let Some(m) = model {
+                    format!("{} ({})", prefix, m)
+                } else {
+                    prefix
+                }
+            }
+            "PostInvocation" => {
+                let inv_num = self.extra.get("invocationNum").and_then(|v| v.as_u64());
+                let model = self.extract_model_name();
+                let prefix = match inv_num {
+                    Some(n) if n > 0 => format!("第 {} 次模型调用完成", n),
+                    _ => "模型调用完成".to_string(),
+                };
+                if let Some(m) = model {
+                    format!("{} ({})", prefix, m)
+                } else {
+                    prefix
+                }
+            }
             "Stop" => {
                 let reason = self.stop_reason.as_deref().unwrap_or("end_turn");
-                match self.message_count {
-                    Some(cnt) => format!("响应完成 ({}, {} 条消息)", reason, cnt),
-                    None => format!("响应完成 ({})", reason),
+                if let Some(err) = self.error.as_deref().filter(|e| !e.trim().is_empty()) {
+                    format!("响应异常停止 ({}): {}", reason, truncate_chars(err, 160))
+                } else if let Some(cnt) = self.message_count {
+                    format!("响应完成 ({}, {} 条消息)", reason, cnt)
+                } else {
+                    let mut text = format!("响应完成 ({})", reason);
+                    if self.extra.get("fullyIdle").and_then(|v| v.as_bool()) == Some(false) {
+                        text.push_str(" · 后台任务运行中");
+                    }
+                    if self.extra.get("continuationActive").and_then(|v| v.as_bool()) == Some(true) {
+                        text.push_str(" · 续跑中");
+                    }
+                    text
                 }
             }
             "SubagentStart" => {
@@ -838,7 +1265,31 @@ fn extract_tool_detail(tool_input: &Option<HashMap<String, serde_json::Value>>) 
     let Some(ti) = tool_input else {
         return String::new();
     };
-    for key in ["command", "file_path", "path", "pattern", "query", "url", "description", "prompt"] {
+    for key in [
+        "command",
+        "CommandLine",
+        "file_path",
+        "path",
+        "Path",
+        "TargetFile",
+        "AbsolutePath",
+        "DirectoryPath",
+        "SearchPath",
+        "SearchDirectory",
+        "pattern",
+        "Pattern",
+        "query",
+        "Query",
+        "url",
+        "Url",
+        "description",
+        "Description",
+        "toolSummary",
+        "prompt",
+        "Prompt",
+        "Role",
+        "ToolName",
+    ] {
         if let Some(val) = ti.get(key).and_then(|v| v.as_str()) {
             if !val.trim().is_empty() {
                 return val.to_string();
@@ -1244,5 +1695,118 @@ pub fn build_timeout_output(hook_event_name: &str, timeout_secs: u64) -> HookOut
             },
             content: None,
         }),
+    }
+}
+
+/// Default non-blocking AGY hook response (protojson compliant, no unknown `continue` field).
+pub fn build_agy_continue_output(hook_event_name: &str) -> AgyHookOutput {
+    match hook_event_name {
+        "PreToolUse" | "Stop" => AgyHookOutput {
+            decision: Some("allow".to_string()),
+            ..AgyHookOutput::default()
+        },
+        _ => AgyHookOutput::default(),
+    }
+}
+
+/// Build AGY hook output after user confirms/responds in the Web UI.
+pub fn build_agy_hook_output(
+    input: &HookInput,
+    questions: &[ElicitationQuestion],
+    response: &UserResponsePayload,
+) -> AgyHookOutput {
+    let is_denied = matches!(
+        response.decision.as_deref(),
+        Some("deny") | Some("decline") | Some("cancel")
+    );
+    let user_reason = response
+        .reason
+        .clone()
+        .filter(|r| !r.trim().is_empty())
+        .or_else(|| response.answer.clone().filter(|a| !a.trim().is_empty()));
+
+    match input.hook_event_name.as_str() {
+        "PreToolUse" => {
+            if is_denied {
+                AgyHookOutput {
+                    decision: Some("deny".to_string()),
+                    reason: Some(
+                        user_reason
+                            .unwrap_or_else(|| "用户通过 Codebar 拒绝了该操作".to_string()),
+                    ),
+                    ..AgyHookOutput::default()
+                }
+            } else {
+                AgyHookOutput {
+                    decision: Some("allow".to_string()),
+                    ..AgyHookOutput::default()
+                }
+            }
+        }
+        "PreInvocation" | "PostInvocation" => {
+            if is_denied {
+                let msg = user_reason
+                    .unwrap_or_else(|| "用户通过 Codebar 中止了本次模型调用".to_string());
+                AgyHookOutput {
+                    termination_behavior: Some("terminate".to_string()),
+                    inject_steps: Some(vec![serde_json::json!({
+                        "errorMessage": { "userMessage": msg }
+                    })]),
+                    ..AgyHookOutput::default()
+                }
+            } else if let Some(summary) = build_answers_summary_text(questions, response) {
+                AgyHookOutput {
+                    inject_steps: Some(vec![serde_json::json!({
+                        "systemMessage": { "systemMessage": summary }
+                    })]),
+                    ..AgyHookOutput::default()
+                }
+            } else {
+                AgyHookOutput::default()
+            }
+        }
+        "Stop" => {
+            if is_denied {
+                let msg = user_reason
+                    .or_else(|| build_answers_summary_text(questions, response))
+                    .unwrap_or_else(|| "用户要求继续执行任务".to_string());
+                AgyHookOutput {
+                    decision: Some("continue".to_string()),
+                    reason: Some(msg),
+                    ..AgyHookOutput::default()
+                }
+            } else {
+                AgyHookOutput {
+                    decision: Some("allow".to_string()),
+                    ..AgyHookOutput::default()
+                }
+            }
+        }
+        _ => build_agy_continue_output(&input.hook_event_name),
+    }
+}
+
+/// Build AGY hook timeout output when user does not respond in time.
+pub fn build_agy_timeout_output(hook_event_name: &str, timeout_secs: u64) -> AgyHookOutput {
+    let reason = format!("等待用户确认超时 ({} 秒)", timeout_secs);
+    match hook_event_name {
+        "PreToolUse" => AgyHookOutput {
+            decision: Some("deny".to_string()),
+            reason: Some(reason),
+            ..AgyHookOutput::default()
+        },
+        "PreInvocation" | "PostInvocation" => AgyHookOutput {
+            termination_behavior: Some("terminate".to_string()),
+            inject_steps: Some(vec![serde_json::json!({
+                "errorMessage": { "userMessage": reason }
+            })]),
+            ..AgyHookOutput::default()
+        },
+        // Fail-safe on Stop timeout: let the agent stop instead of trapping it in a loop.
+        "Stop" => AgyHookOutput {
+            decision: Some("allow".to_string()),
+            ..AgyHookOutput::default()
+        },
+        _ => AgyHookOutput::default(),
     }
 }

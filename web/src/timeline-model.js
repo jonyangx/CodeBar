@@ -107,7 +107,7 @@ export function applyFilters(views, filters = {}) {
       const hay = [
         v.summary || '',
         v.hookEvent || '',
-        JSON.stringify(v.raw?.tool_input || {}),
+        JSON.stringify(v.raw?.tool_input || v.raw?.toolCall?.args || {}),
         // 配对行把 Post 的 tool_response 也纳入关键词检索
         v.post ? JSON.stringify(v.post.raw?.tool_response ?? v.post.raw?.tool_input ?? {}) : '',
       ].join(' ').toLowerCase();

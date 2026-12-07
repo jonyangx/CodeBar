@@ -242,3 +242,51 @@ describe('extractEventView P0 防线: 畸形事件安全穿透', () => {
     expect(() => extractEventView('boom')).not.toThrow();
   });
 });
+
+describe('Antigravity (AGY) 事件与工具适配', () => {
+  it('AGY 内置工具名称映射到对应渲染器 key', () => {
+    expect(parseToolKey('run_command').key).toBe('bash');
+    expect(parseToolKey('edit_file').key).toBe('edit');
+    expect(parseToolKey('write_file').key).toBe('edit');
+    expect(parseToolKey('replace_file_content').key).toBe('edit');
+    expect(parseToolKey('read_file').key).toBe('read');
+    expect(parseToolKey('view_file').key).toBe('read');
+    expect(parseToolKey('grep_search').key).toBe('grep');
+    expect(parseToolKey('find_by_name').key).toBe('grep');
+    expect(parseToolKey('invoke_subagent').key).toBe('task');
+    expect(parseToolKey('search_web').key).toBe('web');
+    expect(parseToolKey('call_mcp_tool').key).toBe('mcp');
+    const mcp = parseToolKey('mcp_magpie-artifacts_publish_artifact');
+    expect(mcp.key).toBe('mcp');
+    expect(mcp.mcp).toEqual({ server: 'magpie-artifacts', method: 'publish_artifact' });
+  });
+
+  it('PreInvocation / PostInvocation 归类为 lifecycle', () => {
+    expect(extractEventView({ hook_event_name: 'PreInvocation', raw: {} }).kind).toBe('lifecycle');
+    expect(extractEventView({ hook_event_name: 'PostInvocation', raw: {} }).kind).toBe('lifecycle');
+  });
+
+  it('从 AGY raw.toolCall 回退提取 toolName / toolUseId / transcriptPath', () => {
+    const view = extractEventView({
+      id: 'agy-1',
+      hook_event_name: 'PreToolUse',
+      raw: {
+        conversationId: 'conv-1',
+        transcriptPath: '/tmp/.gemini/antigravity-cli/transcript.jsonl',
+        toolCall: { id: 'toolu_agy_99', name: 'run_command', args: { CommandLine: 'cargo test' } },
+      },
+    });
+    expect(view.toolName).toBe('run_command');
+    expect(view.toolKey).toBe('bash');
+    expect(view.toolUseId).toBe('toolu_agy_99');
+    expect(view.transcriptPath).toBe('/tmp/.gemini/antigravity-cli/transcript.jsonl');
+  });
+
+  it('AGY PostToolUse 非空 error 标记为错误，空字符串不标记错误', () => {
+    const ok = extractEventView({ hook_event_name: 'PostToolUse', tool_name: 'run_command', raw: { error: '' } });
+    expect(ok.isError).toBe(false);
+    const err = extractEventView({ hook_event_name: 'PostToolUse', tool_name: 'run_command', raw: { error: 'exit status 1' } });
+    expect(err.isError).toBe(true);
+    expect(err.errorText).toBe('exit status 1');
+  });
+});

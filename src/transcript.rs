@@ -118,14 +118,48 @@ pub fn parse_window(bytes: &[u8], window_start: u64, skip_first: bool) -> (Vec<T
     (items, new_offset)
 }
 
-/// 解析单行 transcript JSONL。非 assistant / 子代理条目 / 纯 thinking 条目 /
-/// 坏行一律返回 None（静默跳过）。
+/// 解析单行 transcript JSONL（同时兼容 Claude Code 与 Antigravity/AGY 格式）。
+/// 非 assistant / 子代理条目 / 纯 thinking 条目 / 坏行一律返回 None（静默跳过）。
 fn parse_narrative_line(line: &[u8]) -> Option<TranscriptNarrative> {
     if line.is_empty() {
         return None;
     }
     let value: Value = serde_json::from_slice(line).ok()?;
-    if value.get("type").and_then(Value::as_str) != Some("assistant") {
+    let entry_type = value.get("type").and_then(Value::as_str)?;
+
+    // 1. Antigravity (AGY) transcript format:
+    // {"step_index": 3, "source": "MODEL", "type": "PLANNER_RESPONSE", "response": "...", ...}
+    if entry_type == "PLANNER_RESPONSE" {
+        if let Some(src) = value.get("source").and_then(Value::as_str) {
+            if src != "MODEL" {
+                return None;
+            }
+        }
+        let raw_text = value
+            .get("response")
+            .or_else(|| value.get("content"))
+            .or_else(|| value.get("text"))
+            .and_then(Value::as_str)?;
+        let trimmed = raw_text.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let text = crate::protocol::truncate_chars(trimmed, MAX_TEXT_CHARS);
+        let uuid = value
+            .get("uuid")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .or_else(|| {
+                value
+                    .get("step_index")
+                    .and_then(Value::as_u64)
+                    .map(|idx| format!("agy-step-{}", idx))
+            });
+        return Some(TranscriptNarrative { text, uuid });
+    }
+
+    // 2. Claude Code transcript format:
+    if entry_type != "assistant" {
         return None;
     }
     // 子代理（Task 等）叙事不进主时间线，保持可读性。
@@ -247,5 +281,23 @@ mod tests {
         let (items, offset) = parse_window(br#"{"type":"assistant""#, 0, false);
         assert!(items.is_empty());
         assert_eq!(offset, 0);
+    }
+
+    #[test]
+    fn parse_narrative_line_accepts_agy_planner_response_and_skips_others() {
+        let planner = r#"{"step_index":3,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","thinking":"internal","response":"准备执行单元测试"}"#;
+        let n = parse_narrative_line(planner.as_bytes()).expect("should parse AGY planner response");
+        assert_eq!(n.text, "准备执行单元测试");
+        assert_eq!(n.uuid.as_deref(), Some("agy-step-3"));
+
+        // 纯 thinking + tool_calls 无 response/content 时跳过
+        let thinking_only = r#"{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","thinking":"only thinking","tool_calls":[{"name":"read_file"}]}"#;
+        assert_eq!(parse_narrative_line(thinking_only.as_bytes()), None);
+
+        // USER_INPUT 与 GENERIC 跳过
+        let user_input = r#"{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","content":"fix bug"}"#;
+        assert_eq!(parse_narrative_line(user_input.as_bytes()), None);
+        let generic = r#"{"step_index":2,"source":"MODEL","type":"GENERIC","content":"tool stdout"}"#;
+        assert_eq!(parse_narrative_line(generic.as_bytes()), None);
     }
 }
