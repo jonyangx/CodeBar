@@ -897,6 +897,66 @@ async fn test_app_state_delete_session_removes_session_and_cancels_waiter() {
     assert!(!state.delete_session("sess-delete").await);
 }
 
+#[tokio::test]
+async fn test_app_state_clear_sessions_removes_all_and_cancels_waiters() {
+    let state = AppState::new(ServerConfig::default());
+    let mut sub = state.subscribe();
+
+    let make_elicitation = |session_id: &str| {
+        make_hook_input(json!({
+            "session_id": session_id,
+            "hook_event_name": "Elicitation",
+            "questions": [
+                {
+                    "header": "Confirm",
+                    "question": "Proceed?",
+                    "options": [{ "label": "Yes" }]
+                }
+            ]
+        }))
+    };
+
+    // 两个会话，各持有一个等待确认的阻塞事件
+    let (_id_a, event_a, _qs_a, rx_a) = state.register_blocking_event(&make_elicitation("sess-clear-a")).await;
+    let (_id_b, event_b, _qs_b, rx_b) = state.register_blocking_event(&make_elicitation("sess-clear-b")).await;
+    assert_eq!(state.stats().await, (2, 2));
+
+    // 一键清空：返回移除数量，会话与 waiter 全部清掉
+    assert_eq!(state.clear_sessions().await, 2);
+    assert_eq!(state.stats().await, (0, 0));
+    assert!(state.get_session("sess-clear-a").await.is_none());
+    assert!(state.get_session("sess-clear-b").await.is_none());
+
+    // 两个 waiter 均立即唤醒（sender dropped）
+    assert!(rx_a.await.is_err());
+    assert!(rx_b.await.is_err());
+
+    // 广播：每个会话一条 Cancelled InteractionUpdated + 一条 manual SessionRemoved
+    let mut removed = std::collections::HashSet::new();
+    let mut cancelled = std::collections::HashSet::new();
+    while let Ok(msg) = sub.try_recv() {
+        match msg {
+            RealtimeMessage::InteractionUpdated { session_id, event_id: ev_id, interaction, .. } => {
+                if interaction.status == InteractionStatus::Cancelled {
+                    cancelled.insert((session_id, ev_id));
+                }
+            }
+            RealtimeMessage::SessionRemoved { session_id, reason } if reason == "manual" => {
+                removed.insert(session_id);
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(removed.len(), 2, "expected SessionRemoved(manual) for both sessions");
+    assert!(removed.contains("sess-clear-a") && removed.contains("sess-clear-b"));
+    assert!(cancelled.contains(&("sess-clear-a".to_string(), event_a)));
+    assert!(cancelled.contains(&("sess-clear-b".to_string(), event_b)));
+
+    // 空状态下再清一次：无副作用，返回 0
+    assert_eq!(state.clear_sessions().await, 0);
+    assert_eq!(state.stats().await, (0, 0));
+}
+
 // ============================================================================
 // N. Pre/Post 配对（tool_use_id）与模型叙事（优先级 1/2/3）单元测试
 // ============================================================================

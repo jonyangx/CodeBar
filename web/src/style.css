@@ -400,6 +400,19 @@ details.raw-json > *:not(summary) { margin-top: 6px; }
 .btn-deny:hover:not(:disabled) { background: rgba(244, 63, 94, 0.28); }
 .btn-ghost { background: var(--bg-card); color: var(--text-muted); border-color: var(--border); padding: 6px 11px; font-size: 12px; }
 .btn-ghost:hover:not(:disabled) { color: var(--text); border-color: var(--border-strong); }
+.btn-danger { background: var(--rose-soft); color: #fda4af; border-color: rgba(244, 63, 94, 0.4); }
+.btn-danger:hover:not(:disabled) { background: rgba(244, 63, 94, 0.28); }
+
+.icon-btn.danger { color: var(--text-dim); }
+.icon-btn.danger:hover { color: #fda4af; border-color: rgba(244, 63, 94, 0.45); background: var(--rose-soft); }
+
+/* 一键清空会话确认弹窗（<dialog>，Android WebView 83 已支持） */
+.clear-confirm-dialog { border: 1px solid var(--border-strong); border-radius: var(--radius); background: var(--bg-elevated); color: var(--text); padding: 20px 22px; width: min(340px, 86vw); box-shadow: 0 18px 50px rgba(0, 0, 0, 0.45); }
+.clear-confirm-dialog::backdrop { background: rgba(4, 8, 15, 0.55); }
+.clear-confirm-dialog .cc-title { font-size: 15px; font-weight: 700; margin-bottom: 8px; }
+.clear-confirm-dialog .cc-text { font-size: 12.5px; color: var(--text-muted); line-height: 1.6; }
+.clear-confirm-dialog .cc-count { color: #fda4af; }
+.clear-confirm-dialog .cc-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 18px; }
 
 .resolved-box { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 14px; border-radius: 10px; background: rgba(16, 185, 129, 0.1); border: 1px solid rgba(16, 185, 129, 0.3); color: #a7f3d0; font-size: 13px; }
 .resolved-box.ended { background: rgba(148, 163, 184, 0.1); border-color: rgba(148, 163, 184, 0.28); color: var(--text-muted); }

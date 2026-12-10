@@ -661,6 +661,27 @@ impl AppState {
         removed
     }
 
+    /// 一键清空所有会话：单次写锁内取消全部等待中的确认 waiter 并移除全部会话，
+    /// 随后逐个广播 SessionRemoved（复用现有客户端协议，无需新增 SSE 事件类型）。
+    pub async fn clear_sessions(&self) -> usize {
+        let now = now_millis();
+        let mut guard = self.inner.write().await;
+        let session_ids: Vec<String> = guard.sessions.keys().cloned().collect();
+        for id in &session_ids {
+            cancel_session_waiters_locked(&mut guard, id, now, "会话已被手动清空", &self.tx);
+        }
+        guard.sessions.clear();
+        guard.remote_narrative_ids.clear();
+        drop(guard);
+        for id in &session_ids {
+            self.broadcast(RealtimeMessage::SessionRemoved {
+                session_id: id.clone(),
+                reason: "manual".to_string(),
+            });
+        }
+        session_ids.len()
+    }
+
     /// Health stats snapshot.
     pub async fn stats(&self) -> (usize, usize) {
         let guard = self.inner.read().await;

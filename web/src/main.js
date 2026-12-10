@@ -42,6 +42,7 @@ const $curlHint = document.getElementById('curl-hint');
 const $workspace = document.getElementById('workspace');
 const $railPending = document.getElementById('rail-pending');
 const $railDots = document.getElementById('rail-dots');
+const $btnClearSessions = document.getElementById('btn-clear-sessions');
 const $drawerOverlay = document.getElementById('drawer-overlay');
 const $drawer = document.getElementById('drawer');
 
@@ -337,13 +338,51 @@ function selectSession(sessionId) {
   updatePendingBanner();
 }
 
-async function deleteSession(sessionId) {
+async function clearAllSessions() {
   try {
-    await fetch(`/api/sessions/${encodeURIComponent(sessionId)}`, { method: 'DELETE' });
+    await fetch('/api/sessions', { method: 'DELETE' });
+    // UI 更新由服务端逐会话广播的 session_removed 驱动
   } catch (e) {
     console.error(e);
   }
 }
+
+/* ---- 一键清空所有会话：确认弹窗 ----
+ * 不用 window.confirm：Android WebView 未设置 WebChromeClient，原生弹窗会被静默吞掉。 */
+let clearConfirmResolve = null;
+function setupClearConfirmDialog() {
+  const dialog = document.createElement('dialog');
+  dialog.className = 'clear-confirm-dialog';
+  dialog.innerHTML = `
+    <div class="cc-title">清空所有会话？</div>
+    <div class="cc-text">将移除全部 <b class="cc-count">0</b> 个会话及其待确认事件，此操作不可撤销。</div>
+    <div class="cc-actions">
+      <button type="button" class="btn btn-ghost" data-cc="cancel">取消</button>
+      <button type="button" class="btn btn-danger" data-cc="confirm">清空</button>
+    </div>`;
+  document.body.appendChild(dialog);
+  dialog.querySelector('[data-cc="cancel"]').addEventListener('click', () => dialog.close());
+  dialog.querySelector('[data-cc="confirm"]').addEventListener('click', () => {
+    if (clearConfirmResolve) { clearConfirmResolve(true); clearConfirmResolve = null; }
+    dialog.close();
+  });
+  dialog.addEventListener('close', () => {
+    if (clearConfirmResolve) { clearConfirmResolve(false); clearConfirmResolve = null; }
+  });
+  return dialog;
+}
+const clearConfirmDialog = setupClearConfirmDialog();
+
+async function onClearSessionsClick() {
+  const count = state.sessions.size;
+  if (count === 0 || clearConfirmDialog.open) return;
+  clearConfirmDialog.querySelector('.cc-count').textContent = String(count);
+  clearConfirmDialog.showModal();
+  const ok = await new Promise((resolve) => { clearConfirmResolve = resolve; });
+  if (ok) await clearAllSessions();
+}
+
+$btnClearSessions.addEventListener('click', onClearSessionsClick);
 
 function renderAll() {
   renderSidebar();
@@ -384,6 +423,8 @@ function updatePendingBanner() {
 function renderSidebar() {
   const list = sortedSessions();
   $sessionCount.textContent = String(list.length);
+  // 无会话时隐藏一键清空入口
+  $btnClearSessions.style.display = list.length > 0 ? '' : 'none';
 
   $railDots.innerHTML = list.map((s) => {
     const kind = detectAgentType(s);
@@ -512,14 +553,7 @@ function renderSessionHeader(s) {
         <span>事件数: ${s.events.length}</span>
       </div>
     </div>
-    <div class="sh-actions">
-      <button class="btn btn-ghost" id="btn-delete-session">移除会话</button>
-    </div>
   `;
-  const delBtn = document.getElementById('btn-delete-session');
-  if (delBtn) {
-    delBtn.addEventListener('click', () => deleteSession(s.session_id));
-  }
 }
 
 // 追底滚动: 逐帧把时间线钉在底部，直到内容高度稳定且已贴底。

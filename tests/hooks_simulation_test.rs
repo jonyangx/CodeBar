@@ -1203,6 +1203,40 @@ async fn test_root_html_and_health_counters() {
     assert_eq!(h3["sessions"], 1);
     assert_eq!(h3["pending"], 0);
 
+    // 6. One-click clear all sessions -> sessions: 0, pending: 0
+    let clear: Value = client
+        .delete(format!("{}/api/sessions", base))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(clear["success"], true);
+    assert_eq!(clear["removed"], 1);
+
+    let h4: Value = client
+        .get(format!("{}/health", base))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(h4["sessions"], 0);
+    assert_eq!(h4["pending"], 0);
+
+    // 再清一次：空状态返回 removed=0
+    let clear_again: Value = client
+        .delete(format!("{}/api/sessions", base))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(clear_again["removed"], 0);
+
     reaper.abort();
 }
 

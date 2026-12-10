@@ -64,7 +64,7 @@ fn ui_routes() -> Router<AppState> {
         .route("/health", get(health_handler))
         .route("/api/pending/:id/respond", post(handle_pending_respond))
         .route("/response", post(handle_compat_response))
-        .route("/api/sessions", get(list_sessions_handler))
+        .route("/api/sessions", get(list_sessions_handler).delete(clear_sessions_handler))
         .route("/api/sessions/:id", get(get_session_handler).delete(delete_session_handler))
         .route("/api/events", get(sse_events_handler))
 }
@@ -388,6 +388,12 @@ async fn delete_session_handler(
 ) -> Json<serde_json::Value> {
     let removed = state.delete_session(&id).await;
     Json(serde_json::json!({ "success": removed }))
+}
+
+/// 一键清空所有会话（DELETE /api/sessions）。
+async fn clear_sessions_handler(State(state): State<AppState>) -> Json<serde_json::Value> {
+    let removed = state.clear_sessions().await;
+    Json(serde_json::json!({ "success": true, "removed": removed }))
 }
 
 async fn handle_pending_respond(
