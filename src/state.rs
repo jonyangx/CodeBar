@@ -213,6 +213,8 @@ pub enum RealtimeMessage {
         session_id: String,
         reason: String,
     },
+    /// 一键清空：单事件替代逐会话 SessionRemoved 广播（客户端整体重置）。
+    SessionsCleared,
 }
 
 struct PendingWaiter {
@@ -662,7 +664,7 @@ impl AppState {
     }
 
     /// 一键清空所有会话：单次写锁内取消全部等待中的确认 waiter 并移除全部会话，
-    /// 随后逐个广播 SessionRemoved（复用现有客户端协议，无需新增 SSE 事件类型）。
+    /// 随后广播单个 SessionsCleared 事件（客户端整体重置，避免 N 条消息风暴）。
     pub async fn clear_sessions(&self) -> usize {
         let now = now_millis();
         let mut guard = self.inner.write().await;
@@ -673,11 +675,8 @@ impl AppState {
         guard.sessions.clear();
         guard.remote_narrative_ids.clear();
         drop(guard);
-        for id in &session_ids {
-            self.broadcast(RealtimeMessage::SessionRemoved {
-                session_id: id.clone(),
-                reason: "manual".to_string(),
-            });
+        if !session_ids.is_empty() {
+            self.broadcast(RealtimeMessage::SessionsCleared);
         }
         session_ids.len()
     }

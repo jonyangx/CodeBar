@@ -111,11 +111,12 @@ export function setupAndroidShell() {
       setFilterOpen(false);
       return true;
     }
-    const focusedDialog = document.activeElement?.closest('dialog[open]');
-    const dialog = focusedDialog === sessionsDialog || focusedDialog === eventDialog
-      ? focusedDialog
-      : eventDialog.open ? eventDialog : sessionsDialog;
-    if (!dialog.open) return false;
+    // 关闭最顶层打开的 dialog（通用：新弹窗无需在此登记）。
+    // showModal 会把焦点锁进最顶层模态框，故含焦点的那个即为栈顶；
+    // 焦点意外丢失时退回 DOM 中任意打开的 dialog 兜底。
+    const dialog = document.activeElement?.closest('dialog[open]')
+      ?? document.querySelector('dialog[open]');
+    if (!dialog) return false;
     dialog.close();
     return true;
   };

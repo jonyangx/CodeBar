@@ -931,9 +931,9 @@ async fn test_app_state_clear_sessions_removes_all_and_cancels_waiters() {
     assert!(rx_a.await.is_err());
     assert!(rx_b.await.is_err());
 
-    // 广播：每个会话一条 Cancelled InteractionUpdated + 一条 manual SessionRemoved
-    let mut removed = std::collections::HashSet::new();
+    // 广播：每个会话一条 Cancelled InteractionUpdated + 单条 SessionsCleared
     let mut cancelled = std::collections::HashSet::new();
+    let mut saw_cleared = false;
     while let Ok(msg) = sub.try_recv() {
         match msg {
             RealtimeMessage::InteractionUpdated { session_id, event_id: ev_id, interaction, .. } => {
@@ -941,20 +941,18 @@ async fn test_app_state_clear_sessions_removes_all_and_cancels_waiters() {
                     cancelled.insert((session_id, ev_id));
                 }
             }
-            RealtimeMessage::SessionRemoved { session_id, reason } if reason == "manual" => {
-                removed.insert(session_id);
-            }
+            RealtimeMessage::SessionsCleared => saw_cleared = true,
             _ => {}
         }
     }
-    assert_eq!(removed.len(), 2, "expected SessionRemoved(manual) for both sessions");
-    assert!(removed.contains("sess-clear-a") && removed.contains("sess-clear-b"));
+    assert!(saw_cleared, "expected single SessionsCleared broadcast");
     assert!(cancelled.contains(&("sess-clear-a".to_string(), event_a)));
     assert!(cancelled.contains(&("sess-clear-b".to_string(), event_b)));
 
-    // 空状态下再清一次：无副作用，返回 0
+    // 空状态下再清一次：无副作用，返回 0 且不再广播
     assert_eq!(state.clear_sessions().await, 0);
     assert_eq!(state.stats().await, (0, 0));
+    assert!(sub.try_recv().is_err(), "empty clear must not broadcast");
 }
 
 // ============================================================================

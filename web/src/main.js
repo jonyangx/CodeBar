@@ -8,6 +8,7 @@ import { createScrollNav } from './scroll-nav.js';
 import { extractEventView } from './pipeline.js';
 import { escapeHtml, formatTime, formatDuration } from './util.js';
 import { setupAndroidShell } from './android.js';
+import { createClearConfirmDialog } from './clear-confirm.js';
 
 const isAndroid = import.meta.env.MODE === 'android';
 if (isAndroid) import('./android.css');
@@ -323,7 +324,13 @@ function handleRealtimeMessage(msg) {
         const list = sortedSessions();
         state.selectedId = list.length > 0 ? list[0].session_id : null;
       }
-      renderAll();
+      scheduleRenderAll(); // 批量移除时合并为一帧一次重绘
+      break;
+    }
+    case 'sessions_cleared': {
+      state.sessions.clear();
+      state.selectedId = null;
+      scheduleRenderAll();
       break;
     }
   }
@@ -338,51 +345,36 @@ function selectSession(sessionId) {
   updatePendingBanner();
 }
 
+/* ---- 一键清空所有会话 ----
+ * 点击 → 确认弹窗 → DELETE /api/sessions；UI 更新由服务端 SSE（session_removed
+ * / sessions_cleared）驱动。渲染经 rAF 合并，避免清空 N 个会话触发 N 次全量重绘。 */
+const clearConfirm = createClearConfirmDialog();
+
 async function clearAllSessions() {
   try {
     await fetch('/api/sessions', { method: 'DELETE' });
-    // UI 更新由服务端逐会话广播的 session_removed 驱动
   } catch (e) {
     console.error(e);
   }
 }
 
-/* ---- 一键清空所有会话：确认弹窗 ----
- * 不用 window.confirm：Android WebView 未设置 WebChromeClient，原生弹窗会被静默吞掉。 */
-let clearConfirmResolve = null;
-function setupClearConfirmDialog() {
-  const dialog = document.createElement('dialog');
-  dialog.className = 'clear-confirm-dialog';
-  dialog.innerHTML = `
-    <div class="cc-title">清空所有会话？</div>
-    <div class="cc-text">将移除全部 <b class="cc-count">0</b> 个会话及其待确认事件，此操作不可撤销。</div>
-    <div class="cc-actions">
-      <button type="button" class="btn btn-ghost" data-cc="cancel">取消</button>
-      <button type="button" class="btn btn-danger" data-cc="confirm">清空</button>
-    </div>`;
-  document.body.appendChild(dialog);
-  dialog.querySelector('[data-cc="cancel"]').addEventListener('click', () => dialog.close());
-  dialog.querySelector('[data-cc="confirm"]').addEventListener('click', () => {
-    if (clearConfirmResolve) { clearConfirmResolve(true); clearConfirmResolve = null; }
-    dialog.close();
-  });
-  dialog.addEventListener('close', () => {
-    if (clearConfirmResolve) { clearConfirmResolve(false); clearConfirmResolve = null; }
-  });
-  return dialog;
-}
-const clearConfirmDialog = setupClearConfirmDialog();
-
 async function onClearSessionsClick() {
   const count = state.sessions.size;
-  if (count === 0 || clearConfirmDialog.open) return;
-  clearConfirmDialog.querySelector('.cc-count').textContent = String(count);
-  clearConfirmDialog.showModal();
-  const ok = await new Promise((resolve) => { clearConfirmResolve = resolve; });
+  if (count === 0 || clearConfirm.isOpen()) return;
+  const ok = await clearConfirm.open(count);
   if (ok) await clearAllSessions();
 }
 
 $btnClearSessions.addEventListener('click', onClearSessionsClick);
+
+let renderAllRaf = 0;
+function scheduleRenderAll() {
+  if (renderAllRaf) return;
+  renderAllRaf = requestAnimationFrame(() => {
+    renderAllRaf = 0;
+    renderAll();
+  });
+}
 
 function renderAll() {
   renderSidebar();

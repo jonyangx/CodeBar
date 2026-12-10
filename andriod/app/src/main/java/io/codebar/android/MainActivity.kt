@@ -12,6 +12,8 @@ import android.net.NetworkRequest
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.util.Log
+import android.webkit.ConsoleMessage
 import android.webkit.JavascriptInterface
 import android.webkit.RenderProcessGoneDetail
 import android.view.View
@@ -19,6 +21,7 @@ import android.view.inputmethod.InputMethodManager
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
+import android.webkit.WebChromeClient
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
@@ -296,6 +299,16 @@ class MainActivity : AppCompatActivity() {
             allowFileAccess = false
             allowContentAccess = false
             mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW
+        }
+        view.webChromeClient = object : WebChromeClient() {
+            // 转发页面 console 到 logcat（tag=CodeBarWeb），远程排障不再盲猜
+            override fun onConsoleMessage(message: ConsoleMessage): Boolean {
+                Log.d(
+                    "CodeBarWeb",
+                    "[${message.messageLevel()}] ${message.sourceId()}:${message.lineNumber()} ${message.message()}",
+                )
+                return true
+            }
         }
         view.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean =

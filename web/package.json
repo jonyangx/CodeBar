@@ -17,6 +17,7 @@
     "shiki": "^3.7.0"
   },
   "devDependencies": {
+    "happy-dom": "^21.0.4",
     "vite": "^7.1.0",
     "vite-plugin-singlefile": "^2.3.0",
     "vitest": "^3.2.0"
